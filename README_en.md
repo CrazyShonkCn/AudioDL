@@ -112,6 +112,7 @@ The UI is a plain HTTP server, so you can script it:
 | POST | `/api/login/save` | Save the current session |
 | POST | `/api/login/close` | Close the login window |
 | POST | `/api/quit` | Shut the server down |
+| POST | `/api/bye` | Sent by the page on unload; the process exits a few seconds later |
 
 ## Build it yourself
 
