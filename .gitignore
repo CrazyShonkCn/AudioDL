@@ -12,3 +12,6 @@ bili_profile/
 bilibili_cookies.txt
 settings.json
 _tmp/
+
+# 本地引擎缓存（首次运行自动下载）
+bin/
