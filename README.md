@@ -3,6 +3,8 @@
 > 一个跑在自己电脑上的音频下载器：粘贴 B站 / YouTube 链接，自动转成 WAV 或 MP3。
 > 单文件 exe，免安装、免 Python、免配置。
 
+**中文** | [English](README_en.md)
+
 ## 特点
 
 - **网页界面** — 启动后在浏览器打开 `http://127.0.0.1:8791`，粘贴链接就行，不用跟命令行打交道
@@ -32,7 +34,8 @@
 | 文件 | 作用 |
 | --- | --- |
 | `AudioDL.exe` | 主程序，双击即用，不需要 Python 和任何运行库 |
-| `README.md` | 本文件 |
+| `README.md` | 中文说明（本文件） |
+| `README_en.md` | 英文说明 / English translation |
 | `version_info.txt` | 打包时嵌进 exe 文件属性的版本信息（公司名、产品名、版权） |
 | `LICENSE` | MIT 许可证 |
 | `icons/deepseek.ico` | 图标源文件，exe 用的就是它 |
