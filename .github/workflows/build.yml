@@ -24,22 +24,34 @@ jobs:
       - name: Build
         run: |
           python -m PyInstaller --onefile --noconsole --clean --noconfirm `
-            --name AudioDL --icon icons/deepseek.ico --version-file version_info.txt `
-            --distpath dist --workpath build --specpath build audio_dl.py
+            --name AudioDL --icon icons/deepseek.ico `
+            --version-file "${{ github.workspace }}\version_info.txt" `
+            --distpath dist --workpath build audio_dl.py
 
       - name: Verify
         run: |
           Get-Item dist/AudioDL.exe | Format-List Name, Length
           (Get-Item dist/AudioDL.exe).VersionInfo | Format-List CompanyName, FileVersion, ProductName
 
+      - name: Package
+        run: |
+          New-Item -ItemType Directory -Force -Path pkg | Out-Null
+          New-Item -ItemType Directory -Force -Path pkg\icons | Out-Null
+          Copy-Item dist\AudioDL.exe pkg\
+          Copy-Item README.md pkg\
+          Copy-Item version_info.txt pkg\
+          Copy-Item LICENSE pkg\
+          Copy-Item icons\deepseek.ico pkg\icons\
+          Compress-Archive -Path pkg\* -DestinationPath AudioDL-win64.zip -Force
+          Get-Item AudioDL-win64.zip | Format-List Name, Length
+
       - uses: actions/upload-artifact@v4
         with:
           name: AudioDL-win64
-          path: dist/AudioDL.exe
+          path: AudioDL-win64.zip
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/AudioDL.exe
-          generate_release_notes: true
+          files: AudioDL-win64.zip
