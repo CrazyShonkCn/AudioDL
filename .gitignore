@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+*.log
+*.tmp
+.part
+
+# 运行时产生的数据（不应该进仓库）
+bili_profile/
+bilibili_cookies.txt
+settings.json
+_tmp/
