@@ -10,6 +10,7 @@ Dev run:   python audio_dl.py
 Frozen run: AudioDL.exe   (opens http://127.0.0.1:8791/)
 """
 import base64
+import errno
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import ssl
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -27,12 +29,12 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "AudioDL"
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.2.2"
 CREATE_NO_WINDOW = 0x08000000
 UA_BROWSER = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-PORT = 8791
+PORT = int(os.environ.get("AUDIODL_PORT", "8791"))
 
 YTDLP_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
 FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
@@ -80,17 +82,70 @@ def load_settings():
     return data
 
 
-def save_settings(data):
+def save_settings(**changes):
     with _slock:
+        updated = dict(SETTINGS, **changes)
+        os.makedirs(DATA_DIR, exist_ok=True)
+        temp_path = None
         try:
-            os.makedirs(DATA_DIR, exist_ok=True)
-            with open(SETTINGS_PATH, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, ensure_ascii=False, indent=2)
-        except Exception:
-            pass
+            with tempfile.NamedTemporaryFile(mode="w", dir=DATA_DIR, encoding="utf-8",
+                                             delete=False) as fh:
+                temp_path = fh.name
+                json.dump(updated, fh, ensure_ascii=False, indent=2)
+            os.replace(temp_path, SETTINGS_PATH)
+            temp_path = None
+            SETTINGS.update(changes)
+        finally:
+            if temp_path is not None:
+                os.unlink(temp_path)
 
 
 SETTINGS = load_settings()
+
+# ------------------------------------------------------------- auto shutdown
+# 网页全部关掉后自动退出进程，避免每次关浏览器 exe 还在后台跑。
+_SHUT_LOCK = threading.Lock()
+_STARTED_AT = time.time()
+_LAST_SEEN = _STARTED_AT
+_BYE_AT = 0.0
+_EVER_SEEN = False
+IDLE_SECONDS = float(os.environ.get("AUDIODL_IDLE_SECONDS", "90"))
+BYE_GRACE = float(os.environ.get("AUDIODL_BYE_GRACE", "8"))
+WARMUP_SECONDS = float(os.environ.get("AUDIODL_WARMUP_SECONDS", "180"))
+
+
+def touch_page(bye=False):
+    """记录页面活动时间；bye=True 表示页面正在关闭。"""
+    global _LAST_SEEN, _BYE_AT, _EVER_SEEN
+    now = time.time()
+    with _SHUT_LOCK:
+        _LAST_SEEN = now
+        _EVER_SEEN = True
+        _BYE_AT = now if bye else 0.0
+
+
+def _watchdog():
+    print("[watchdog] started idle=%s grace=%s warmup=%s port=%s"
+          % (IDLE_SECONDS, BYE_GRACE, WARMUP_SECONDS, PORT), flush=True)
+    while True:
+        time.sleep(1.5)
+        now = time.time()
+        with _SHUT_LOCK:
+            last, bye, seen = _LAST_SEEN, _BYE_AT, _EVER_SEEN
+        try:
+            if not seen:
+                if now - _STARTED_AT > WARMUP_SECONDS:
+                    print("[watchdog] no page ever opened, exiting", flush=True)
+                    os._exit(0)
+                continue
+            if bye and now - bye >= BYE_GRACE:
+                print("[watchdog] page closed (bye), exiting", flush=True)
+                os._exit(0)
+            if now - last >= IDLE_SECONDS:
+                print("[watchdog] no page for %.0f s, exiting" % (now - last), flush=True)
+                os._exit(0)
+        except Exception:
+            pass
 
 
 # 和「已下载就跳过」有关的：常见安装位置 + 注册表查询
@@ -416,6 +471,42 @@ def unique_path(path):
     return "%s (%d)%s" % (stem, i, ext)
 
 
+def publish_audio(source, target):
+    def rename_to_available(path):
+        # Windows rename refuses to overwrite a file created after unique_path().
+        while True:
+            candidate = unique_path(target)
+            try:
+                os.rename(path, candidate)
+            except FileExistsError:
+                continue
+            return candidate
+
+    try:
+        return rename_to_available(source)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17:
+            raise
+
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(target), prefix=".audiodl-",
+                                         suffix=".part", delete=False) as dst:
+            staged = dst.name
+            with open(source, "rb") as src:
+                shutil.copyfileobj(src, dst)
+        result = rename_to_available(staged)
+        staged = None
+    finally:
+        if staged is not None:
+            os.remove(staged)
+    try:
+        os.remove(source)
+    except OSError as exc:
+        JOB.log("音频已保存，清理缓存失败: %s" % exc)
+    return result
+
+
 def newest_file(folder, ext):
     best, best_t = None, -1.0
     try:
@@ -583,13 +674,11 @@ def dl_with_ytdlp(url, target, fmt):
     if not produced:
         JOB.log("没找到输出文件")
         return None
-    target = unique_path(target)
     try:
-        os.replace(produced, target)
+        return publish_audio(produced, target)
     except Exception as exc:
         JOB.log("移动文件失败: %s" % exc)
         return None
-    return target
 
 
 def dl_bilibili(url, outdir, fmt):
@@ -665,39 +754,28 @@ def worker(urls):
 
 # ---------------------------------------------------------------- folder picker
 def pick_folder():
-    import base64
-    out = os.path.join(DATA_DIR, "_pick.tmp")
-    try:
-        if os.path.exists(out):
-            os.remove(out)
-    except Exception:
-        pass
     ps = (
+        "$ErrorActionPreference = 'Stop';"
         "Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
         "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
         "$d.Description = 'Choose the folder to save audio';"
         "$d.ShowNewFolderButton = $true;"
-        "if ($d.ShowDialog() -eq 'OK') {"
-        "  [IO.File]::WriteAllText('%s', $d.SelectedPath, [Text.Encoding]::UTF8)"
-        "}" % out.replace("'", "''")
+        "if ($d.ShowDialog() -ne 'OK') { exit 2 };"
+        "$bytes = [Text.Encoding]::UTF8.GetBytes($d.SelectedPath);"
+        "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)"
     )
     enc = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
-    try:
-        subprocess.run(["powershell", "-NoProfile", "-STA", "-EncodedCommand", enc],
-                       creationflags=CREATE_NO_WINDOW, timeout=180)
-    except Exception:
+    result = subprocess.run(["powershell", "-NoProfile", "-STA", "-EncodedCommand", enc],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            creationflags=CREATE_NO_WINDOW, timeout=180)
+    if result.returncode == 2:
         return None
-    if not os.path.exists(out):
-        return None
-    try:
-        with open(out, "r", encoding="utf-8") as fh:
-            path = fh.read().strip()
-    finally:
-        try:
-            os.remove(out)
-        except Exception:
-            pass
-    return path or None
+    if result.returncode != 0:
+        raise OSError("目录选择器退出，代码 %d" % result.returncode)
+    path = result.stdout.decode("utf-8-sig")
+    if not path:
+        raise ValueError("目录选择器返回了空路径")
+    return path
 
 
 # ---------------------------------------------------------------- bilibili login
@@ -940,6 +1018,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj, ensure_ascii=False))
 
     def do_GET(self):
+        touch_page()
         if self.path in ("/", "/index.html"):
             self._send(200, PAGE, "text/html; charset=utf-8")
         elif self.path == "/api/state":
@@ -962,6 +1041,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, "not found", "text/plain; charset=utf-8")
 
     def do_POST(self):
+        if self.path == "/api/bye":
+            touch_page(bye=True)
+            return self._json({"ok": True})
+        touch_page()
         try:
             length = int(self.headers.get("Content-Length") or 0)
             payload = json.loads(self.rfile.read(length) or b"{}")
@@ -979,28 +1062,34 @@ class Handler(BaseHTTPRequestHandler):
             fmt = payload.get("fmt") or SETTINGS.get("fmt", "wav")
             if fmt not in ("wav", "mp3"):
                 fmt = "wav"
-            SETTINGS["fmt"] = fmt
-            save_settings(SETTINGS)
+            try:
+                save_settings(fmt=fmt)
+            except OSError as exc:
+                return self._json({"ok": False, "error": "保存设置失败: %s" % exc}, 500)
             threading.Thread(target=worker, args=(urls,), daemon=True).start()
             return self._json({"ok": True, "count": len(urls)})
 
-        if self.path == "/api/pick":
-            path = pick_folder()
-            if path and os.path.isdir(path):
-                SETTINGS["outdir"] = path
-                save_settings(SETTINGS)
-                return self._json({"ok": True, "outdir": path})
-            return self._json({"ok": False, "error": "没有选择文件夹"})
-
-        if self.path == "/api/outdir":
-            path = (payload.get("outdir") or "").strip().strip('"')
-            if not path:
-                return self._json({"ok": False, "error": "路径为空"}, 400)
-            path = os.path.abspath(os.path.expandvars(os.path.expanduser(path)))
+        if self.path in ("/api/pick", "/api/outdir"):
+            if self.path == "/api/pick":
+                try:
+                    path = pick_folder()
+                except subprocess.TimeoutExpired:
+                    return self._json({"ok": False, "error": "选择文件夹超时，请重试"}, 408)
+                except (OSError, ValueError) as exc:
+                    return self._json({"ok": False, "error": "读取所选目录失败: %s" % exc}, 500)
+                if path is None:
+                    return self._json({"ok": False, "cancelled": True, "error": "没有选择文件夹"})
+            else:
+                path = (payload.get("outdir") or "").strip().strip('"')
+                if not path:
+                    return self._json({"ok": False, "error": "路径为空"}, 400)
+                path = os.path.abspath(os.path.expandvars(os.path.expanduser(path)))
             if not os.path.isdir(path):
                 return self._json({"ok": False, "error": "目录不存在: " + path}, 400)
-            SETTINGS["outdir"] = path
-            save_settings(SETTINGS)
+            try:
+                save_settings(outdir=path)
+            except OSError as exc:
+                return self._json({"ok": False, "error": "保存设置失败: %s" % exc}, 500)
             return self._json({"ok": True, "outdir": path})
 
         if self.path == "/api/login/start":
@@ -1318,7 +1407,7 @@ $('#pick').onclick = async () => {
   try {
     const r = await fetch('/api/pick', { method: 'POST' });
     const d = await r.json();
-    if (!d.ok && d.error !== '没有选择文件夹') alert(d.error || T().pickFail);
+    if (!d.ok && !d.cancelled) alert(d.error || T().pickFail);
   } catch (e) { alert(T().pickFail); }
   $('#pick').textContent = T().pick;
   $('#pick').disabled = false;
@@ -1355,6 +1444,9 @@ document.addEventListener('keydown', (e) => {
 
 applyLang(lang);
 setInterval(tick, 700); tick();
+window.addEventListener('beforeunload', function () {
+  try { navigator.sendBeacon('/api/bye', '{}'); } catch (e) {}
+});
 </script>
 </body>
 </html>
@@ -1399,6 +1491,7 @@ def main():
     port = find_port(PORT)
     url = "http://127.0.0.1:%d/" % port
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=_watchdog, daemon=True).start()
     srv.daemon_threads = True
     print("%s %s serving on %s" % (APP_NAME, APP_VERSION, url))
     if os.environ.get("AUDIODL_NO_BROWSER") != "1":

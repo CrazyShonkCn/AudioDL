@@ -22,7 +22,11 @@
 
 ## Quick start
 
-1. Grab `AudioDL-v2.2.1-win64.zip` from Releases and unpack it anywhere — one extraction, everything is right there.
+1. Grab `AudioDL-v2.2.2-win64.zip` from Releases and unpack it anywhere — one extraction, everything is right there.
+
+> Close the page (every tab) and the service exits within seconds — nothing is left
+> running in the background. If the browser dies without notice, it exits after at
+> most 90 seconds without any page connection.
 2. Double-click `AudioDL.exe`. That's it.
 3. Your browser opens the UI automatically (or visit `http://127.0.0.1:8791`).
 4. Paste your links and press **Start extracting**.
