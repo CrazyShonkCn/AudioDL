@@ -5,22 +5,27 @@
 
 **English** | [中文](README.md)
 
+> The interface switches between Chinese and English with the `中文` / `EN` buttons at the
+> top-left. In English the buttons are `Start extracting`, `Change folder`, `Shut down`, and the
+> login button — `Log in to Bilibili` before you sign in, `Switch account` afterwards.
+
 ## Features
 
 - **Web UI** — start it and a page opens at `http://127.0.0.1:8791`; paste links, click a button, done. No command line involved.
 - **Batch downloads** — paste as many links as you like, they are handled one by one, and one failure does not stop the rest.
 - **Automatic conversion** — WAV (lossless) by default, MP3 if you prefer.
-- **Bilibili login** — a built-in "登录 B站" button; scan a QR code or use your password, the session is saved and high-bitrate audio becomes available.
+- **Chinese / English UI** — switch with the `中文` / `EN` buttons at the top-left.
+- **Bilibili login** — the built-in `Log in to Bilibili` button; scan a QR code or use your password, the session is saved and high-bitrate audio becomes available.
 - **Zero dependencies** — on first run it downloads `yt-dlp` and `ffmpeg` (about 120 MB) by itself, then works fully offline.
 - **Reuses what you already have** — if `ffmpeg` / `yt-dlp` are already on your machine (PATH, registry `App Paths`, `C:\ffmpeg\bin`, Scoop, Chocolatey, WinGet), they are used as-is and the download is skipped.
 - **Local only** — no server, no upload, no telemetry. The only network traffic is the download itself.
 
 ## Quick start
 
-1. Grab `AudioDL-v2.2-win64.zip` from Releases and unpack it anywhere — one extraction, everything is right there.
+1. Grab `AudioDL-v2.2.1-win64.zip` from Releases and unpack it anywhere — one extraction, everything is right there.
 2. Double-click `AudioDL.exe`. That's it.
 3. Your browser opens the UI automatically (or visit `http://127.0.0.1:8791`).
-4. Paste your links and press **开始提取音频** (Start extracting).
+4. Paste your links and press **Start extracting**.
 
 The very first run spends a minute or two downloading `yt-dlp` and `ffmpeg` (~120 MB); there is a progress bar at the top of the page. After that it is instant.
 

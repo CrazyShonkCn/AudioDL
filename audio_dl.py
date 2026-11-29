@@ -27,7 +27,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "AudioDL"
-APP_VERSION = "2.2"
+APP_VERSION = "2.2.1"
 CREATE_NO_WINDOW = 0x08000000
 UA_BROWSER = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -1027,7 +1027,7 @@ def _shutdown(srv):
 
 
 # ---------------------------------------------------------------- page
-PAGE = """<!doctype html>
+PAGE = r"""<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -1038,7 +1038,13 @@ PAGE = """<!doctype html>
   body { margin:0; background:#f5f6f8; color:#1f2430;
          font:14px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
   .wrap { max-width: 860px; margin: 28px auto 60px; padding: 0 18px; }
-  h1 { font-size:22px; margin:0 0 4px; letter-spacing:.5px; }
+  .head { display:flex; align-items:center; gap:14px; margin:0 0 6px; }
+  h1 { font-size:22px; margin:0; letter-spacing:.5px; }
+  .lang { display:flex; gap:3px; padding:3px; background:#e9ecf3; border-radius:9px; }
+  .lang-btn { padding:3px 9px; font-size:12px; border:0; background:transparent;
+    color:#5b6478; border-radius:7px; cursor:pointer; font-family:inherit; }
+  .lang-btn.on { background:#fff; color:#1f2430; font-weight:600;
+    box-shadow:0 1px 2px rgba(20,30,60,.10); }
   .sub { color:#7a8296; margin:0 0 18px; font-size:13px; }
   textarea { width:100%; height:170px; padding:14px; resize:vertical;
     border:1px solid #dfe3ea; border-radius:12px; background:#fff;
@@ -1079,8 +1085,14 @@ PAGE = """<!doctype html>
 </head>
 <body>
 <div class="wrap">
-  <h1>音频下载器 <span class="tag" id="ver"></span></h1>
-  <p class="sub">每行一个链接，支持 B站 / YouTube；下载后自动转成 wav（或 mp3）</p>
+  <div class="head">
+    <div class="lang">
+      <button class="lang-btn on" id="langZh">中文</button>
+      <button class="lang-btn" id="langEn">EN</button>
+    </div>
+    <h1><span id="title" data-i18n="title">音频下载器</span> <span class="tag" id="ver"></span></h1>
+  </div>
+  <p class="sub" id="sub" data-i18n="sub">每行一个链接，支持 B站 / YouTube；下载后自动转成 wav（或 mp3）</p>
 
   <div class="banner" id="banner">
     <span id="bannerText"></span>
@@ -1091,38 +1103,130 @@ PAGE = """<!doctype html>
 https://www.youtube.com/watch?v=xxxxxxxxxxx"></textarea>
 
   <div class="row">
-    <button id="go" class="primary">开始提取音频</button>
-    <button id="pick">改保存路径</button>
-    <button id="login">登录 B站</button>
+    <button id="go" class="primary" data-i18n="go">开始提取音频</button>
+    <button id="pick" data-i18n="pick">改保存路径</button>
+    <button id="login" data-i18n="login">登录 B站</button>
     <select id="fmt">
       <option value="wav">wav</option>
       <option value="mp3">mp3</option>
     </select>
   </div>
 
-  <div class="dir">保存到：<b id="outdir">-</b></div>
+  <div class="dir"><span data-i18n="savedTo">保存到：</span><b id="outdir">-</b></div>
   <div class="dir" id="engine" style="opacity:.75"></div>
   <div class="dir" id="loginMsg" style="margin:-8px 0 12px;color:#8a93a6"></div>
   <pre id="log">等待任务…</pre>
 
   <div class="foot">
     <span><span class="dot" id="dot"></span><span id="status">就绪</span></span>
-    <a href="#" id="quit">关闭服务</a>
+    <a href="#" id="quit" data-i18n="quit">关闭服务</a>
   </div>
 </div>
 
 <script>
 const $ = (s) => document.querySelector(s);
+const LANG_KEY = 'audiodl.lang';
 let ready = false;
+let lang = localStorage.getItem(LANG_KEY)
+  || ((navigator.language || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en');
+
+const ZH = {
+  title: '音频下载器',
+  sub: '每行一个链接，支持 B站 / YouTube；下载后自动转成 wav（或 mp3）',
+  placeholder: 'https://www.bilibili.com/video/BV1xxxxxxxxx\nhttps://www.youtube.com/watch?v=xxxxxxxxxxx',
+  go: '开始提取音频',
+  pick: '改保存路径',
+  login: '登录 B站',
+  savedTo: '保存到：',
+  engine: '引擎：',
+  notReady: '未就绪',
+  builtin: '内置',
+  logIdle: '等待任务…',
+  ready: '就绪',
+  preparing: '准备下载引擎…',
+  batchDone: (o, f) => '上一批结束：成功 ' + o + '，失败 ' + f,
+  runningLine: (cur, o, f) => '下载中 ' + cur + '  成功 ' + o + ' / 失败 ' + f,
+  quit: '关闭服务',
+  confirmQuit: '关闭本地服务？关掉后网页就不能用了。',
+  closed: '服务已关闭，可以直接关掉这个标签页了。',
+  needUrl: '先粘贴至少一个 http(s) 链接',
+  startFail: '启动失败',
+  picking: '选择中…',
+  pickFail: '选择失败',
+  opFail: '操作失败',
+  saving: '保存中…',
+  saveLogin: '保存登录信息',
+  loggedIn: (n) => '已登录 B站（' + n + ' 条）',
+  relogin: '重新登录 B站'
+};
+
+const EN = {
+  title: 'Audio Downloader',
+  sub: 'One link per line — Bilibili and YouTube are supported; audio is converted to WAV (or MP3).',
+  placeholder: 'https://www.bilibili.com/video/BV1xxxxxxxxx\nhttps://www.youtube.com/watch?v=xxxxxxxxxxx',
+  go: 'Start extracting',
+  pick: 'Change folder',
+  login: 'Log in to Bilibili',
+  savedTo: 'Saving to: ',
+  engine: 'Engine: ',
+  notReady: 'not ready',
+  builtin: 'built-in',
+  logIdle: 'Waiting for a job…',
+  ready: 'Ready',
+  preparing: 'Preparing engines…',
+  batchDone: (o, f) => 'Last batch finished: ' + o + ' ok, ' + f + ' failed',
+  runningLine: (cur, o, f) => 'Downloading ' + cur + '  ·  ' + o + ' ok / ' + f + ' failed',
+  quit: 'Shut down',
+  confirmQuit: 'Shut down the local server? The page will stop working.',
+  closed: 'Server stopped — you can close this tab now.',
+  needUrl: 'Paste at least one http(s) link first.',
+  startFail: 'Failed to start',
+  picking: 'Choosing…',
+  pickFail: 'Folder pick failed',
+  opFail: 'Action failed',
+  saving: 'Saving…',
+  saveLogin: 'Save login',
+  loggedIn: (n) => 'Logged in (' + n + ' cookies)',
+  relogin: 'Switch account'
+};
+
+const SRC_EN = { '内置': 'built-in', '注册表': 'registry', 'PATH': 'PATH',
+                 '常见目录': 'common dir', '旧目录': 'legacy dir' };
+
+function T() { return lang === 'en' ? EN : ZH; }
+
+function applyLang(next) {
+  if (next) lang = next;
+  const t = T();
+  document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+  document.title = 'AudioDL';
+  $('#title').textContent = t.title;
+  $('#sub').textContent = t.sub;
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const k = el.getAttribute('data-i18n');
+    if (typeof t[k] === 'string') el.textContent = t[k];
+  });
+  $('#urls').placeholder = t.placeholder;
+  $('#langZh').classList.toggle('on', lang === 'zh');
+  $('#langEn').classList.toggle('on', lang === 'en');
+  localStorage.setItem(LANG_KEY, lang);
+  if (typeof tick === 'function') tick();
+}
+
+function srcName(src) {
+  if (!src) return T().builtin;
+  return lang === 'en' ? (SRC_EN[src] || src) : src;
+}
 
 function renderLogs(lines) {
   const box = $('#log');
   const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
-  box.textContent = lines.length ? lines.join('\\n') : '等待任务…';
+  box.textContent = lines.length ? lines.join('\n') : T().logIdle;
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
 
 async function tick() {
+  const t = T();
   try {
     const r = await fetch('/api/state', { cache: 'no-store' });
     const d = await r.json();
@@ -1130,9 +1234,9 @@ async function tick() {
     const eng = d.engine || {};
     const src = eng.source || {};
     const parts = [];
-    if (eng.ytdlp) parts.push('yt-dlp（' + (src.ytdlp || '内置') + '）');
-    if (eng.ffmpeg) parts.push('ffmpeg（' + (src.ffmpeg || '内置') + '）');
-    $('#engine').textContent = parts.length ? '引擎：' + parts.join('  +  ') : '引擎：未就绪';
+    if (eng.ytdlp) parts.push('yt-dlp (' + srcName(src.ytdlp) + ')');
+    if (eng.ffmpeg) parts.push('ffmpeg (' + srcName(src.ffmpeg) + ')');
+    $('#engine').textContent = t.engine + (parts.length ? parts.join('  +  ') : t.notReady);
     $('#ver').textContent = 'v' + (d.version || '');
     if (document.activeElement !== $('#fmt')) $('#fmt').value = d.fmt || 'wav';
 
@@ -1141,7 +1245,8 @@ async function tick() {
     if (prep.needed && !prep.done) {
       banner.style.display = 'block';
       banner.className = 'banner' + (prep.error ? ' err' : '');
-      $('#bannerText').textContent = prep.error || prep.stage || '准备中…';
+      $('#bannerText').textContent = prep.error
+        || (lang === 'en' ? t.preparing + ' ' + (prep.pct || 0) + '%' : (prep.stage || t.preparing));
       $('#bar').style.width = (prep.pct || 0) + '%';
       ready = false;
     } else if (prep.error) {
@@ -1156,15 +1261,15 @@ async function tick() {
 
     const dot = $('#dot');
     dot.className = 'dot';
-    let text = '就绪';
+    let text = t.ready;
     if (!ready) {
-      text = '准备下载引擎…';
+      text = t.preparing;
     } else if (d.status === 'running') {
       dot.classList.add('run');
-      text = '下载中 ' + (d.current || '') + '  成功 ' + d.ok + ' / 失败 ' + d.fail;
+      text = t.runningLine(d.current || '', d.ok, d.fail);
     } else if (d.status === 'done') {
       dot.classList.add(d.fail ? 'err' : 'done');
-      text = '上一批结束：成功 ' + d.ok + '，失败 ' + d.fail;
+      text = t.batchDone(d.ok, d.fail);
     }
     $('#status').textContent = text;
     $('#go').disabled = (d.status === 'running') || !ready;
@@ -1173,16 +1278,16 @@ async function tick() {
     const lg = d.login || {};
     const btn = $('#login');
     if (lg.busy) {
-      btn.textContent = '保存中…';
+      btn.textContent = t.saving;
       btn.disabled = true;
     } else if (lg.open) {
-      btn.textContent = '保存登录信息';
+      btn.textContent = t.saveLogin;
       btn.disabled = false;
     } else if (lg.saved) {
-      btn.textContent = '已登录 B站（' + lg.count + ' 条）';
+      btn.textContent = t.loggedIn(lg.count);
       btn.disabled = false;
     } else {
-      btn.textContent = d.cookies ? '重新登录 B站' : '登录 B站';
+      btn.textContent = d.cookies ? t.relogin : t.login;
       btn.disabled = false;
     }
     $('#loginMsg').textContent = lg.error || lg.hint || '';
@@ -1190,30 +1295,32 @@ async function tick() {
     renderLogs(d.logs || []);
   } catch (e) {}
 }
-setInterval(tick, 700); tick();
+
+$('#langZh').onclick = () => applyLang('zh');
+$('#langEn').onclick = () => applyLang('en');
 
 $('#go').onclick = async () => {
   const raw = $('#urls').value;
-  const urls = raw.split(/[\\s,;]+/).filter(u => /^https?:\\/\\//i.test(u));
-  if (!urls.length) { alert('先粘贴至少一个 http(s) 链接'); return; }
+  const urls = raw.split(/[\s,;]+/).filter(u => /^https?:\/\//i.test(u));
+  if (!urls.length) { alert(T().needUrl); return; }
   $('#go').disabled = true;
   const r = await fetch('/api/start', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ urls, fmt: $('#fmt').value })
   });
   const d = await r.json();
-  if (!d.ok) { alert(d.error || '启动失败'); $('#go').disabled = false; }
+  if (!d.ok) { alert(d.error || T().startFail); $('#go').disabled = false; }
 };
 
 $('#pick').onclick = async () => {
   $('#pick').disabled = true;
-  $('#pick').textContent = '选择中…';
+  $('#pick').textContent = T().picking;
   try {
     const r = await fetch('/api/pick', { method: 'POST' });
     const d = await r.json();
-    if (!d.ok && d.error !== '没有选择文件夹') alert(d.error || '选择失败');
-  } catch (e) { alert('选择失败'); }
-  $('#pick').textContent = '改保存路径';
+    if (!d.ok && d.error !== '没有选择文件夹') alert(d.error || T().pickFail);
+  } catch (e) { alert(T().pickFail); }
+  $('#pick').textContent = T().pick;
   $('#pick').disabled = false;
   tick();
 };
@@ -1228,23 +1335,26 @@ $('#login').onclick = async () => {
   $('#login').disabled = true;
   try {
     const d = await (await fetch(url, { method: 'POST' })).json();
-    if (!d.ok) alert(d.error || '操作失败');
-  } catch (e) { alert('操作失败'); }
+    if (!d.ok) alert(d.error || T().opFail);
+  } catch (e) { alert(T().opFail); }
   $('#login').disabled = false;
   tick();
 };
 
 $('#quit').onclick = async (e) => {
   e.preventDefault();
-  if (!confirm('关闭本地服务？关掉后网页就不能用了。')) return;
+  if (!confirm(T().confirmQuit)) return;
   try { await fetch('/api/quit', { method: 'POST' }); } catch (e) {}
   document.body.innerHTML = '<div style="padding:60px;text-align:center;color:#7a8296;font-size:15px">' +
-    '服务已关闭，可以直接关掉这个标签页了。</div>';
+    T().closed + '</div>';
 };
 
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !$('#go').disabled) $('#go').click();
 });
+
+applyLang(lang);
+setInterval(tick, 700); tick();
 </script>
 </body>
 </html>
