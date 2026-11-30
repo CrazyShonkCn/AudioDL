@@ -1,153 +1,194 @@
-# AudioDL
+# MediaDL
 
-> A tiny audio downloader that runs on your own machine: paste a Bilibili / YouTube link, get a WAV or MP3.
-> One single exe — no installer, no Python, no configuration.
+> A **local audio & video downloader**: paste a link, keep the video as MP4 (with its
+> original audio), or extract just the sound as WAV / MP3. Single-file exe, no install,
+> no Python, no configuration.
 
-**English** | [中文](README.md)
+[中文](README.md) | **English**
 
-> The interface switches between Chinese and English with the `中文` / `EN` buttons at the
-> top-left. In English the buttons are `Start extracting`, `Change folder`, `Shut down`, and the
-> login button — `Log in to Bilibili` before you sign in, `Switch account` afterwards.
+> **Versions before 3.0 (2.0 / 2.1 / 2.2) only downloaded audio.** Video (MP4 / MKV) arrived in 3.0;
+> upgrading from 2.x keeps your login and settings.
+
+> **Not just Bilibili / YouTube.** The tool is built on yt-dlp, so most web video sites
+> work too — Weibo, Twitter/X, TikTok, Twitch, Vimeo, Medal, videos embedded in forums
+> and blogs, and anything else yt-dlp recognises. They are **not** specifically
+> supported, though: on some sites you may only get audio, or only video, or nothing at
+> all (login walls, DRM, unusual players). Treat those as a bonus. Only Bilibili and
+> YouTube have been tested and tuned.
+
+> The UI switches between 中文 / EN with the two buttons in the top-left. In the English
+> UI the buttons are `Download video` / `Download audio`, `Change folder`, `Shut down`,
+> and `Log in to Bilibili` / `Switch account`.
 
 ## Features
 
-- **Web UI** — start it and a page opens at `http://127.0.0.1:8791`; paste links, click a button, done. No command line involved.
-- **Batch downloads** — paste as many links as you like, they are handled one by one, and one failure does not stop the rest.
-- **Automatic conversion** — WAV (lossless) by default, MP3 if you prefer.
-- **Chinese / English UI** — switch with the `中文` / `EN` buttons at the top-left.
-- **Bilibili login** — the built-in `Log in to Bilibili` button; scan a QR code or use your password, the session is saved and high-bitrate audio becomes available.
-- **Zero dependencies** — on first run it downloads `yt-dlp` and `ffmpeg` (about 120 MB) by itself, then works fully offline.
-- **Reuses what you already have** — if `ffmpeg` / `yt-dlp` are already on your machine (PATH, registry `App Paths`, `C:\ffmpeg\bin`, Scoop, Chocolatey, WinGet), they are used as-is and the download is skipped.
-- **Local only** — no server, no upload, no telemetry. The only network traffic is the download itself.
+- **Web UI** — opens `http://127.0.0.1:8791` in your browser; no command line needed
+- **Two columns: video and audio** — paste video links on the left for MP4 (audio included),
+  audio links on the right for sound only; both share one output folder
+- **Quality and container** — best / 1080p / 720p / 480p / 360p, MP4 or MKV
+- **Batch downloads** — paste many links at once; one failure does not stop the rest
+- **Format conversion** — WAV (uncompressed) or MP3
+- **Bilingual UI** — one-click 中文 / EN switch
+- **Bilibili login** — a built-in login window; credentials are kept locally and unlock
+  higher-bitrate audio
+- **Zero dependencies** — yt-dlp and ffmpeg are downloaded on first run, then it works offline
+- **Reuses existing engines** — if ffmpeg / yt-dlp are already installed (PATH, registry
+  App Paths, `C:\ffmpeg\bin`, Scoop, Chocolatey, WinGet) they are used as-is and the
+  ~120 MB download is skipped
+- **Fully local** — no server, no uploads, only the download itself touches the network
+
+## About video downloads
+
+- Videos keep their **original audio**: on Bilibili the streams are merged, on YouTube a
+  H.264 + AAC pair is preferred so the resulting MP4 plays in Windows' own player and in
+  most editors. (The default pick would be AV1 + Opus, which many players refuse to play —
+  black screen, no sound.)
+- Choose MKV for maximum quality: codecs that MP4 cannot hold (AV1, VP9, Opus) fit in MKV,
+  but general player support is weaker.
+- With "best" the actual resolution depends on the source and on your login state
+  (Bilibili needs a login for HD).
+- The progress bar shows a percentage and the current stage (download / merge / transcode).
 
 ## Quick start
 
-1. Grab `AudioDL-v2.2.2-win64.zip` from Releases and unpack it anywhere — one extraction, everything is right there.
+1. Download `MediaDL-v3.0.0-win64.zip` from Releases and unzip it anywhere — one unzip,
+   the files sit right there
+2. Double-click `MediaDL.exe`; no installer, no Python
+3. The browser opens automatically (otherwise visit `http://127.0.0.1:8791`)
+4. Paste links on the left and press `Download video`, or on the right and press
+   `Download audio`
 
-> Close the page (every tab) and the service exits within seconds — nothing is left
-> running in the background. If the browser dies without notice, it exits after at
-> most 90 seconds without any page connection.
-2. Double-click `AudioDL.exe`. That's it.
-3. Your browser opens the UI automatically (or visit `http://127.0.0.1:8791`).
-4. Paste your links and press **Start extracting**.
+> Closing the page (all tabs) shuts the server down a few seconds later. With no page
+> connected at all it exits after 90 seconds.
 
-The very first run spends a minute or two downloading `yt-dlp` and `ffmpeg` (~120 MB); there is a progress bar at the top of the page. After that it is instant.
+The first run downloads yt-dlp and ffmpeg (~120 MB, progress bar at the top). Existing
+installations are detected first: program `bin\` → registry App Paths → `PATH` →
+`C:\ffmpeg\bin`, `C:\Program Files\ffmpeg\bin`, Scoop `shims`, Chocolatey `bin`,
+WinGet `Links`. The "Engine:" line in the UI says where each component came from.
 
-> Already have `ffmpeg` / `yt-dlp` installed? The tool finds them and skips the download.
-> Lookup order: the program's own `bin\` → registry `App Paths` → `PATH` → `C:\ffmpeg\bin`,
-> `C:\Program Files\ffmpeg\bin`, Scoop `shims`, Chocolatey `bin`, WinGet `Links`.
-> The "引擎 / Engine:" line in the UI tells you where each one came from.
+## Bilibili login (optional, recommended)
 
-## What's in the package
+Logging in unlocks high-bitrate audio and HD video.
 
-| File | Purpose |
+1. Press `Log in to Bilibili` — a separate browser window opens
+2. Scan the QR code or sign in
+3. Press `Save login` back in the main window until it says `logged in (N cookies)`
+
+Cookies are stored in `%LOCALAPPDATA%\AudioDL\bilibili_cookies.txt` and never leave your
+machine. Use `Switch account` to log in as someone else.
+
+> The login window uses its own profile directory (`%LOCALAPPDATA%\AudioDL\bili_profile`),
+> completely separate from your normal Edge / Chrome profile.
+
+## Files
+
+> The runtime folder keeps the old `AudioDL` name on purpose: upgrading from 2.x then keeps your
+> login, settings and already-downloaded yt-dlp / ffmpeg in place.
+
+| What | Where |
 | --- | --- |
-| `AudioDL.exe` | The application. Double-click it; no Python or runtime needed. |
-| `README.md` | This file (Chinese original). |
-| `README_en.md` | English translation. |
-| `version_info.txt` | Version metadata embedded into the exe (company, product, copyright). |
-| `LICENSE` | MIT license. |
-| `icons/deepseek.ico` | The icon source file used by the exe. |
-
-## Bilibili login (optional but recommended)
-
-You can download without logging in, but some videos only expose their high-bitrate audio track to logged-in users.
-
-1. Click **登录 B站** — a separate browser window opens.
-2. Log in with a QR code or your account/password.
-3. Come back and click **保存登录信息**; you should see "已登录 B站（N 条）".
-
-The session is stored locally at `%LOCALAPPDATA%\AudioDL\bilibili_cookies.txt` and is **never** uploaded anywhere.
-To switch accounts, click **重新登录 B站**.
-
-> The login uses its own browser profile (`%LOCALAPPDATA%\AudioDL\bili_profile`), completely isolated
-> from the Edge / Chrome you use day to day. It never touches your history or your existing logins.
-
-## File locations
-
-| Thing | Where |
-| --- | --- |
-| Downloaded audio | `C:\Users\<you>\Downloads` by default; change it with **改保存路径** |
+| Downloaded video / audio | `C:\Users\<you>\Downloads` by default, changeable with `Change folder` |
 | Runtime data | `%LOCALAPPDATA%\AudioDL\` |
-| `yt-dlp` / `ffmpeg` | `%LOCALAPPDATA%\AudioDL\bin\` |
-| Bilibili session | `%LOCALAPPDATA%\AudioDL\bilibili_cookies.txt` |
-| Log | `%LOCALAPPDATA%\AudioDL\server.log` |
+| yt-dlp / ffmpeg | `%LOCALAPPDATA%\AudioDL\bin\` |
+| Bilibili cookies | `%LOCALAPPDATA%\AudioDL\bilibili_cookies.txt` |
+| Log | `%LOCALAPPDATA%\AudioDL\MediaDL.log` |
 
 ## Requirements
 
 - Windows 10 / 11, 64-bit
-- Network access to Bilibili / YouTube (reaching YouTube is up to you; the tool does not provide any proxy)
-- Nothing else — no Python, no ffmpeg, no install
+- Network access to the target site (YouTube access is your own problem)
+- No Python, ffmpeg or anything else needed
 
 ## FAQ
 
-**Windows says "Windows protected your PC"?**
-The exe is not code-signed (a certificate costs hundreds to thousands per year), so SmartScreen warns you.
-Click **More info → Run anyway**. The source is in this repository — read it, build it yourself if you like.
+**"Windows protected your PC"?**
+The exe is not code-signed, so SmartScreen warns. Click "More info" → "Run anyway".
+The source is in this repository; you can read it and build it yourself.
+
+**The folder picker opened behind other windows?**
+That was a 2.2.2 bug (a background process' dialog has no foreground rights). Fixed in
+3.0.0 — the dialog now comes to the front.
 
 **567 / 403 / download failed?**
-Bilibili has several CDN nodes and some of them reject certain regions or networks outright. The tool rotates
-nodes and retries automatically. If an entire batch fails, the session has probably expired — log in again.
+Bilibili has several CDN nodes and some reject certain regions. The tool retries other
+nodes automatically. If a whole batch fails, the login has probably expired — log in again.
 
 **"This video may be deleted or geo-restricted"?**
-That is `yt-dlp` telling you the video is gone, author-only, or blocked in your region. Not a tool problem.
+That is yt-dlp reporting a removed, private or region-locked video, not a tool problem.
+Some Bilibili videos block non-Chinese IPs outright.
 
-**Can I change the port?**
+**The downloaded video will not play?**
+Check the container. MP4 is forced to H.264 + AAC (widest support); MKV may contain
+AV1 / VP9 / Opus and needs a recent player.
+
+**Change the port?**
 Edit `PORT = 8791` in the source and rebuild.
 
-**What happens if I start it twice?**
-Nothing bad. The second instance notices the port is taken, opens the already-running page in your browser and exits.
+**Two instances?**
+The second one detects the running server, opens the browser at it and exits.
 
 ## HTTP API
 
-The UI is a plain HTTP server, so you can script it:
+Once the server runs, scripts can drive it:
 
 | Method | Path | Description |
 | --- | --- | --- |
 | GET | `/api/ping` | Liveness and version |
-| GET | `/api/state` | Current status, logs, output dir, cookie state |
-| POST | `/api/start` | `{"urls": ["..."], "fmt": "wav"}` to start a job |
-| POST | `/api/outdir` | `{"path": "D:\\music"}` to change the output folder |
+| GET | `/api/state` | Status, progress, logs, output folder, quality settings, cookie state |
+| POST | `/api/start` | Start a job (see below) |
+| POST | `/api/outdir` | `{"outdir": "D:\\video"}` — shared output folder |
+| POST | `/api/pick` | Open the native folder picker, returns the chosen path |
 | POST | `/api/login/start` | Open the Bilibili login window |
-| POST | `/api/login/save` | Save the current session |
+| POST | `/api/login/save` | Save the current cookies |
 | POST | `/api/login/close` | Close the login window |
-| POST | `/api/quit` | Shut the server down |
-| POST | `/api/bye` | Sent by the page on unload; the process exits a few seconds later |
+| POST | `/api/quit` | Shut down |
+| POST | `/api/bye` | Sent by the page on unload; exits a few seconds later |
+
+`/api/start` bodies:
+
+```json
+{"urls": ["https://www.youtube.com/watch?v=..."], "mode": "video", "quality": "720", "container": "mp4"}
+{"urls": ["https://www.bilibili.com/video/BV..."], "mode": "audio", "fmt": "mp3"}
+```
+
+- `mode`: `video` or `audio`
+- `quality` (video only): `best` / `1080` / `720` / `480` / `360`
+- `container` (video only): `mp4` / `mkv`
+- `fmt` (audio only): `wav` / `mp3`
 
 ## Build it yourself
 
-Python 3.10+ required:
+Python 3.10+:
 
 ```powershell
-# Windows
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Or manually:
+or manually:
 
 ```bash
 pip install pyinstaller
-pyinstaller --onefile --noconsole --name AudioDL ^
+pyinstaller --onefile --noconsole --name MediaDL ^
   --icon icons/deepseek.ico --version-file version_info.txt audio_dl.py
 ```
 
-The result lands in `dist\AudioDL.exe`.
+The result is `dist\MediaDL.exe` (~7.4 MB). Installing [UPX](https://upx.github.io/) before
+building lets PyInstaller compress the embedded Python runtime, shrinking it further at the
+cost of a few dozen milliseconds at startup (and the occasional antivirus false positive).
 
-> Do **not** run the built exe from a OneDrive-synced folder: the one-file unpacker fails with
-> `Could not create temporary directory`. Known limitation, nothing to fix.
+> Do not run the exe from a OneDrive-synced folder: the one-file unpack fails there
+> (`Could not create temporary directory`).
 
-## Tech
+## Stack
 
-Pure Python standard library, no third-party runtime dependencies: `http.server` serves the UI,
-`urllib` does the downloading, a hand-rolled minimal WebSocket client talks to CDP for cookies,
-and `subprocess` drives `yt-dlp` and `ffmpeg`.
+Pure Python standard library: `http.server` for the UI, `urllib` for downloads, a minimal
+WebSocket client over CDP for cookies, `subprocess` to drive yt-dlp and ffmpeg.
 
 ## Disclaimer
 
-This tool is meant for personal study and for backing up content you have the right to access.
-All downloaded audio and video remains the copyright of its original authors and platforms.
-Do not redistribute or use it commercially. You are responsible for following the terms of service
-of the platforms involved and your local laws.
+For personal study and backing up content you are allowed to access. Downloaded media
+belongs to its authors and platforms; do not redistribute or sell it. You are responsible
+for complying with each site's terms of service and local law.
 
 ## License
 

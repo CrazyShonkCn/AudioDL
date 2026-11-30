@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-AudioDL - local web audio downloader (Bilibili / YouTube -> wav|mp3)
+MediaDL - local web audio downloader (Bilibili / YouTube -> wav|mp3)
 
 Portable build: single .exe. On first run it downloads yt-dlp.exe and
-ffmpeg.exe into %LOCALAPPDATA%\\AudioDL\\bin (about 150 MB, once).
+ffmpeg.exe into %LOCALAPPDATA%\\MediaDL\\bin (about 150 MB, once).
 Everything else lives in the same folder (settings.json, cookies, log).
 
 Dev run:   python audio_dl.py
-Frozen run: AudioDL.exe   (opens http://127.0.0.1:8791/)
+Frozen run: MediaDL.exe   (opens http://127.0.0.1:8791/)
 """
 import base64
 import errno
@@ -28,8 +28,10 @@ import webbrowser
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_NAME = "AudioDL"
-APP_VERSION = "2.2.2"
+APP_NAME = "MediaDL"
+# 2.x 叫 AudioDL，数据目录沿用旧名，升级上来才不会丢登录态和设置
+LEGACY_NAME = "AudioDL"
+APP_VERSION = "3.0.0"
 CREATE_NO_WINDOW = 0x08000000
 UA_BROWSER = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -48,12 +50,12 @@ def _app_dir():
 
 APP_DIR = _app_dir()
 if getattr(sys, "frozen", False):
-    DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or APP_DIR, APP_NAME)
+    DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or APP_DIR, LEGACY_NAME)
 else:
     DATA_DIR = APP_DIR
 BIN_DIR = os.path.join(DATA_DIR, "bin")
 SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
-LOG_PATH = os.path.join(DATA_DIR, "AudioDL.log")
+LOG_PATH = os.path.join(DATA_DIR, "MediaDL.log")
 COOKIE_CANDIDATES = [
     os.path.join(DATA_DIR, "bilibili_cookies.txt"),
     os.path.join(APP_DIR, "bilibili_cookies.txt"),
@@ -62,9 +64,21 @@ COOKIE_CANDIDATES = [
 
 LEGACY_BIN = os.path.join(os.path.expanduser("~"), "Downloads", "tools")
 
+VIDEO_QUALITIES = {
+    "best": "bv*+ba/b",
+    "1080": "bv*[height<=1080]+ba/b[height<=1080]",
+    "720": "bv*[height<=720]+ba/b[height<=720]",
+    "480": "bv*[height<=480]+ba/b[height<=480]",
+    "360": "bv*[height<=360]+ba/b[height<=360]",
+}
+AUDIO_FORMATS = ("wav", "mp3")
+VIDEO_CONTAINERS = ("mp4", "mkv")
+
 DEFAULT_SETTINGS = {
     "outdir": os.path.join(os.path.expanduser("~"), "Downloads"),
     "fmt": "wav",
+    "quality": "best",
+    "container": "mp4",
 }
 
 _slock = threading.Lock()
@@ -342,7 +356,7 @@ def _download(url, dest, label):
     # 回退：urllib。部分镜像只发叶子证书，这里放宽校验（文件本身有版本校验/来源固定）
     tmp = dest + ".part"
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "AudioDL/" + APP_VERSION})
+    req = urllib.request.Request(url, headers={"User-Agent": "MediaDL/" + APP_VERSION})
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
@@ -423,6 +437,10 @@ def ensure_binaries():
 
 # ---------------------------------------------------------------- job state
 class Job:
+    _PCT = re.compile(r"\[download\]\s+([\d.]+)%")
+    _STAGE = re.compile(r"^\[(Merger|ExtractAudio|VideoConvertor|VideoRemuxer|"
+                        r"FixupM4a|FixupM3u8|Metadata|EmbedSubtitle)\]")
+
     def __init__(self):
         self.lock = threading.Lock()
         self.status = "idle"
@@ -431,13 +449,37 @@ class Job:
         self.ok = 0
         self.fail = 0
         self.current = ""
+        self.mode = "audio"
+        self.progress = -1.0
+        self.stage = ""
 
     def log(self, msg):
+        text = str(msg)
+        if self._PCT.search(text):
+            # yt-dlp 的百分比进度行每秒好几条，只更新进度，不写进日志
+            self.track(text)
+            return
         stamp = time.strftime("%H:%M:%S")
         with self.lock:
-            self.logs.append("[%s] %s" % (stamp, msg))
+            self.logs.append("[%s] %s" % (stamp, text))
             if len(self.logs) > 800:
                 del self.logs[:200]
+        self.track(text)
+
+    def track(self, msg):
+        """从 yt-dlp 的进度行里抓百分比和后处理阶段。"""
+        text = (msg or "").strip()
+        hit = self._PCT.search(text)
+        if hit:
+            try:
+                self.progress = max(0.0, min(100.0, float(hit.group(1))))
+            except ValueError:
+                pass
+            return
+        hit = self._STAGE.match(text)
+        if hit:
+            self.stage = hit.group(1)
+            self.progress = 100.0
 
     def snapshot(self):
         with self.lock:
@@ -448,6 +490,9 @@ class Job:
                 "ok": self.ok,
                 "fail": self.fail,
                 "current": self.current,
+                "mode": self.mode,
+                "progress": self.progress,
+                "stage": self.stage,
             }
 
 
@@ -503,7 +548,7 @@ def publish_audio(source, target):
     try:
         os.remove(source)
     except OSError as exc:
-        JOB.log("音频已保存，清理缓存失败: %s" % exc)
+        JOB.log("文件已保存，清理缓存失败: %s" % exc)
     return result
 
 
@@ -522,9 +567,27 @@ def newest_file(folder, ext):
     return best
 
 
-def tmp_dir():
-    path = os.path.join(DATA_DIR, "_tmp")
+def tmp_dir(sub=""):
+    path = os.path.join(DATA_DIR, "_tmp", sub) if sub else os.path.join(DATA_DIR, "_tmp")
     os.makedirs(path, exist_ok=True)
+    return path
+
+
+def fresh_dir(sub):
+    """每个任务一个干净的临时子目录，不再清空整个 _tmp。"""
+    path = tmp_dir(sub)
+    try:
+        for name in os.listdir(path):
+            full = os.path.join(path, name)
+            if os.path.isdir(full):
+                shutil.rmtree(full, ignore_errors=True)
+            else:
+                try:
+                    os.remove(full)
+                except OSError:
+                    pass
+    except OSError:
+        pass
     return path
 
 
@@ -650,20 +713,16 @@ def ffmpeg_codec(fmt):
     return ["-c:a", "pcm_s16le", "-ar", "44100"]
 
 
-def dl_with_ytdlp(url, target, fmt):
+def dl_with_ytdlp(url, target, fmt, tag="audio"):
     ytdlp = find_binary("yt-dlp")
     ffmpeg = find_binary("ffmpeg")
     if not ytdlp:
         JOB.log("缺少 yt-dlp")
         return None
-    work = tmp_dir()
-    for old in os.listdir(work):
-        try:
-            os.remove(os.path.join(work, old))
-        except Exception:
-            pass
+    work = fresh_dir(tag)
     cmd = [ytdlp, "-x", "--audio-format", fmt, "--audio-quality", "0",
-           "--no-warnings", "--no-playlist", "--no-mtime", "--encoding", "utf-8"]
+           "--no-warnings", "--no-playlist", "--no-mtime", "--encoding", "utf-8",
+           "--newline", "--progress"]
     if ffmpeg:
         cmd += ["--ffmpeg-location", os.path.dirname(ffmpeg)]
     cmd += cookie_args(url)
@@ -681,13 +740,59 @@ def dl_with_ytdlp(url, target, fmt):
         return None
 
 
+VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".flv", ".ts", ".mov")
+
+
+def dl_video(url, outdir, quality="best", container="mp4", tag="video"):
+    """下载视频并保留原声轨（bv+ba 合并），画质由 quality 决定。"""
+    ytdlp = find_binary("yt-dlp")
+    ffmpeg = find_binary("ffmpeg")
+    if not ytdlp:
+        JOB.log("缺少 yt-dlp")
+        return None
+    if not ffmpeg:
+        JOB.log("缺少 ffmpeg，视频和音轨没法合并")
+        return None
+    vfmt = VIDEO_QUALITIES.get(quality) or VIDEO_QUALITIES["best"]
+    if container not in VIDEO_CONTAINERS:
+        container = "mp4"
+    work = fresh_dir(tag)
+    cmd = [ytdlp, "-f", vfmt, "--merge-output-format", container,
+           "--no-warnings", "--no-playlist", "--no-mtime", "--encoding", "utf-8",
+           "--newline", "--progress",
+           "--ffmpeg-location", os.path.dirname(ffmpeg)]
+    if container == "mp4":
+        # av1/opus 塞进 mp4，Windows 自带播放器和很多剪辑软件直接黑屏没声音。
+        # h264 + aac 排前面，实在没有才退回别的编码。
+        cmd += ["-S", "vcodec:h264,acodec:aac"]
+    cmd += cookie_args(url)
+    cmd += ["-o", os.path.join(work, "%(title)s.%(ext)s"), url]
+    JOB.log("画质: %s" % (quality if quality in VIDEO_QUALITIES else "best"))
+    if run_live(cmd) != 0:
+        return None
+    produced = newest_file(work, "." + container)
+    if not produced:
+        for ext in VIDEO_EXTS:
+            produced = newest_file(work, ext)
+            if produced:
+                break
+    if not produced:
+        JOB.log("没找到输出文件")
+        return None
+    try:
+        return publish_audio(produced, os.path.join(outdir, os.path.basename(produced)))
+    except Exception as exc:
+        JOB.log("移动文件失败: %s" % exc)
+        return None
+
+
 def dl_bilibili(url, outdir, fmt):
     """B站 CDN 节点有好有坏（部分节点对海外 IP 返回 567），所以要换节点重试。"""
     ffmpeg = find_binary("ffmpeg")
     title = get_title(url)
     base = safe_name(title or "bilibili")
     target = os.path.join(outdir, base + "." + fmt)
-    work = tmp_dir()
+    work = fresh_dir("bili")
     raw = os.path.join(work, "bili_src.m4a")
     for attempt in range(1, 7):
         if not ffmpeg:
@@ -715,29 +820,37 @@ def dl_bilibili(url, outdir, fmt):
                 return out
         JOB.log("  这个节点不行（567/超时），换下一个")
     JOB.log("直链都不行，回退 yt-dlp")
-    return dl_with_ytdlp(url, target, fmt)
+    return dl_with_ytdlp(url, target, fmt, tag="bili_fallback")
 
 
-def download_one(url):
+def download_one(url, mode="audio"):
     outdir = SETTINGS["outdir"]
     fmt = SETTINGS.get("fmt", "wav")
     JOB.log("—" * 40)
     JOB.log("处理: " + url)
+    if mode == "video":
+        return dl_video(url, outdir, SETTINGS.get("quality", "best"),
+                        SETTINGS.get("container", "mp4"))
     if "bilibili.com" in url or "b23.tv" in url:
         return dl_bilibili(url, outdir, fmt)
     return dl_with_ytdlp(url, os.path.join(outdir, safe_name(get_title(url) or "audio") + "." + fmt), fmt)
 
 
-def worker(urls):
+def worker(urls, mode="audio"):
     JOB.total = len(urls)
     JOB.ok = 0
     JOB.fail = 0
+    JOB.mode = mode if mode in ("audio", "video") else "audio"
+    JOB.progress = -1.0
+    JOB.stage = ""
     JOB.status = "running"
-    JOB.log("开始任务，共 %d 条" % len(urls))
+    JOB.log("开始任务，共 %d 条（%s）" % (len(urls), "视频" if mode == "video" else "音频"))
     for idx, url in enumerate(urls, 1):
         JOB.current = "%d/%d" % (idx, len(urls))
+        JOB.progress = -1.0
+        JOB.stage = ""
         try:
-            got = download_one(url)
+            got = download_one(url, mode)
         except Exception as exc:
             JOB.log("异常: %s" % exc)
             got = None
@@ -754,16 +867,35 @@ def worker(urls):
 
 # ---------------------------------------------------------------- folder picker
 def pick_folder():
-    ps = (
-        "$ErrorActionPreference = 'Stop';"
-        "Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
-        "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
-        "$d.Description = 'Choose the folder to save audio';"
-        "$d.ShowNewFolderButton = $true;"
-        "if ($d.ShowDialog() -ne 'OK') { exit 2 };"
-        "$bytes = [Text.Encoding]::UTF8.GetBytes($d.SelectedPath);"
-        "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)"
-    )
+    # 后台进程没有前台权，FolderBrowserDialog 默认会开在别的窗口后面。
+    # 先挂一个 1x1 的 TopMost 伪窗口当 owner，再把前台权抢过来，对话框才会出现在最前面。
+    ps = "\n".join([
+        "$ErrorActionPreference = 'Stop'",
+        "Add-Type -AssemblyName System.Windows.Forms | Out-Null",
+        "Add-Type -AssemblyName System.Drawing | Out-Null",
+        "Add-Type -Namespace Native -Name Win -MemberDefinition "
+        "'[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd); "
+        "[DllImport(\"user32.dll\")] public static extern bool BringWindowToTop(IntPtr hWnd);'",
+        "$owner = New-Object System.Windows.Forms.Form",
+        "$owner.Text = 'MediaDL'",
+        "$owner.StartPosition = 'CenterScreen'",
+        "$owner.ClientSize = New-Object System.Drawing.Size(240, 1)",
+        "$owner.FormBorderStyle = 'None'",
+        "$owner.ShowInTaskbar = $false",
+        "$owner.TopMost = $true",
+        "$owner.Show()",
+        "[System.Windows.Forms.Application]::DoEvents()",
+        "[Native.Win]::BringWindowToTop($owner.Handle) | Out-Null",
+        "[Native.Win]::SetForegroundWindow($owner.Handle) | Out-Null",
+        "$d = New-Object System.Windows.Forms.FolderBrowserDialog",
+        "$d.Description = 'Choose the folder to save downloads'",
+        "$d.ShowNewFolderButton = $true",
+        "$r = $d.ShowDialog($owner)",
+        "$owner.Close()",
+        "if ($r -ne 'OK') { exit 2 }",
+        "$bytes = [Text.Encoding]::UTF8.GetBytes($d.SelectedPath)",
+        "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)",
+    ])
     enc = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
     result = subprocess.run(["powershell", "-NoProfile", "-STA", "-EncodedCommand", enc],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -771,7 +903,10 @@ def pick_folder():
     if result.returncode == 2:
         return None
     if result.returncode != 0:
-        raise OSError("目录选择器退出，代码 %d" % result.returncode)
+        detail = (result.stderr or b"").decode("utf-8", "replace").strip()
+        detail = " ".join(detail.split())[:180]
+        raise OSError("目录选择器退出，代码 %d%s"
+                      % (result.returncode, ("：" + detail) if detail else ""))
     path = result.stdout.decode("utf-8-sig")
     if not path:
         raise ValueError("目录选择器返回了空路径")
@@ -906,7 +1041,7 @@ def write_netscape(cookies, path):
     if not keep:
         return 0
     now = int(time.time())
-    lines = ["# Netscape HTTP Cookie File", "# exported by AudioDL", ""]
+    lines = ["# Netscape HTTP Cookie File", "# exported by MediaDL", ""]
     for c in keep:
         name = c.get("name") or ""
         if not name:
@@ -1000,7 +1135,7 @@ def bili_login_close():
 
 # ---------------------------------------------------------------- HTTP
 class Handler(BaseHTTPRequestHandler):
-    server_version = "AudioDL/" + APP_VERSION
+    server_version = "MediaDL/" + APP_VERSION
 
     def log_message(self, fmt, *args):
         pass
@@ -1022,7 +1157,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/", "/index.html"):
             self._send(200, PAGE, "text/html; charset=utf-8")
         elif self.path == "/api/state":
-            state = {"outdir": SETTINGS["outdir"], "fmt": SETTINGS.get("fmt", "wav")}
+            state = {"outdir": SETTINGS["outdir"],
+                     "fmt": SETTINGS.get("fmt", "wav"),
+                     "quality": SETTINGS.get("quality", "best"),
+                     "container": SETTINGS.get("container", "mp4")}
             state.update(JOB.snapshot())
             state["prep"] = dict(PREP)
             state["engine"] = {
@@ -1060,14 +1198,25 @@ class Handler(BaseHTTPRequestHandler):
             if not find_binary("yt-dlp"):
                 return self._json({"ok": False, "error": "下载引擎还没准备好"}, 409)
             fmt = payload.get("fmt") or SETTINGS.get("fmt", "wav")
-            if fmt not in ("wav", "mp3"):
+            if fmt not in AUDIO_FORMATS:
                 fmt = "wav"
+            mode = payload.get("mode") or "audio"
+            if mode not in ("audio", "video"):
+                mode = "audio"
+            quality = payload.get("quality") or SETTINGS.get("quality", "best")
+            if quality not in VIDEO_QUALITIES:
+                quality = "best"
+            container = payload.get("container") or SETTINGS.get("container", "mp4")
+            if container not in VIDEO_CONTAINERS:
+                container = "mp4"
+            if mode == "video" and not find_binary("ffmpeg"):
+                return self._json({"ok": False, "error": "视频要合并音轨，ffmpeg 还没准备好"}, 409)
             try:
-                save_settings(fmt=fmt)
+                save_settings(fmt=fmt, quality=quality, container=container)
             except OSError as exc:
                 return self._json({"ok": False, "error": "保存设置失败: %s" % exc}, 500)
-            threading.Thread(target=worker, args=(urls,), daemon=True).start()
-            return self._json({"ok": True, "count": len(urls)})
+            threading.Thread(target=worker, args=(urls, mode), daemon=True).start()
+            return self._json({"ok": True, "count": len(urls), "mode": mode})
 
         if self.path in ("/api/pick", "/api/outdir"):
             if self.path == "/api/pick":
@@ -1121,12 +1270,12 @@ PAGE = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AudioDL</title>
+<title>MediaDL</title>
 <style>
   * { box-sizing: border-box; }
   body { margin:0; background:#f5f6f8; color:#1f2430;
          font:14px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
-  .wrap { max-width: 860px; margin: 28px auto 60px; padding: 0 18px; }
+  .wrap { max-width: 980px; margin: 26px auto 60px; padding: 0 18px; }
   .head { display:flex; align-items:center; gap:14px; margin:0 0 6px; }
   h1 { font-size:22px; margin:0; letter-spacing:.5px; }
   .lang { display:flex; gap:3px; padding:3px; background:#e9ecf3; border-radius:9px; }
@@ -1134,13 +1283,23 @@ PAGE = r"""<!doctype html>
     color:#5b6478; border-radius:7px; cursor:pointer; font-family:inherit; }
   .lang-btn.on { background:#fff; color:#1f2430; font-weight:600;
     box-shadow:0 1px 2px rgba(20,30,60,.10); }
-  .sub { color:#7a8296; margin:0 0 18px; font-size:13px; }
-  textarea { width:100%; height:170px; padding:14px; resize:vertical;
-    border:1px solid #dfe3ea; border-radius:12px; background:#fff;
+  .sub { color:#7a8296; margin:0 0 16px; font-size:13px; }
+
+  .cols { display:flex; gap:14px; flex-wrap:wrap; align-items:stretch; }
+  .col { flex:1 1 380px; min-width:300px; background:#fff; border:1px solid #e6e9f0;
+    border-radius:14px; padding:14px 14px 16px; display:flex; flex-direction:column;
+    box-shadow:0 1px 2px rgba(20,30,60,.04); }
+  .col h2 { font-size:15px; margin:0 0 4px; display:flex; align-items:center; gap:8px; }
+  .col h2 small { font-weight:400; font-size:12px; color:#8a93a6; }
+  .col textarea { width:100%; height:150px; padding:12px; resize:vertical;
+    border:1px solid #e2e6ee; border-radius:11px; background:#fbfcfe;
     font:13px/1.7 "Consolas","Microsoft YaHei",monospace; color:#1f2430;
-    box-shadow:0 1px 2px rgba(20,30,60,.04); outline:none; }
-  textarea:focus { border-color:#7aa7ff; box-shadow:0 0 0 3px rgba(90,140,255,.12); }
-  .row { display:flex; gap:10px; align-items:center; margin:14px 0 10px; flex-wrap:wrap; }
+    outline:none; margin-top:8px; }
+  .col textarea:focus { border-color:#7aa7ff; background:#fff;
+    box-shadow:0 0 0 3px rgba(90,140,255,.12); }
+  .opts { display:flex; gap:8px; align-items:center; margin-top:10px; flex-wrap:wrap; }
+  .opts label { font-size:12.5px; color:#6b7488; }
+
   button { border:1px solid #dfe3ea; background:#fff; color:#2b3242; cursor:pointer;
     padding:9px 16px; border-radius:10px; font-size:13.5px; transition:.15s;
     font-family:inherit; }
@@ -1148,14 +1307,23 @@ PAGE = r"""<!doctype html>
   button.primary { background:#3d6cf0; border-color:#3d6cf0; color:#fff; font-weight:600;
     padding:10px 22px; }
   button.primary:hover { background:#2f5cdb; }
+  button.primary.alt { background:#2eae6b; border-color:#2eae6b; }
+  button.primary.alt:hover { background:#249159; }
   button:disabled { opacity:.5; cursor:not-allowed; }
-  select { padding:9px 10px; border-radius:10px; border:1px solid #dfe3ea;
+  select { padding:8px 10px; border-radius:10px; border:1px solid #dfe3ea;
     background:#fff; font-family:inherit; font-size:13.5px; color:#2b3242; }
-  .dir { color:#5b6478; font-size:13px; margin:6px 0 14px;
+  .col button.go { width:100%; margin-top:12px; }
+
+  .shared { display:flex; gap:10px; align-items:center; margin:16px 0 4px; flex-wrap:wrap; }
+  .dir { color:#5b6478; font-size:13px; margin:6px 0 12px;
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .dir b { color:#1f2430; font-weight:600; }
+  .prog { display:none; height:6px; background:#e6e9f0; border-radius:3px;
+    margin:0 0 10px; overflow:hidden; }
+  .prog.on { display:block; }
+  .prog > i { display:block; height:100%; width:0; background:#3d6cf0; transition:width .3s; }
   pre#log { background:#11151f; color:#c7d0e0; border-radius:12px; padding:14px 16px;
-    height:300px; overflow:auto; font:12px/1.65 "Consolas",monospace;
+    height:280px; overflow:auto; font:12px/1.65 "Consolas",monospace;
     margin:0; white-space:pre-wrap; word-break:break-all; }
   .foot { display:flex; justify-content:space-between; margin-top:12px;
     font-size:12.5px; color:#8a93a6; }
@@ -1179,31 +1347,62 @@ PAGE = r"""<!doctype html>
       <button class="lang-btn on" id="langZh">中文</button>
       <button class="lang-btn" id="langEn">EN</button>
     </div>
-    <h1><span id="title" data-i18n="title">音频下载器</span> <span class="tag" id="ver"></span></h1>
+    <h1><span id="title" data-i18n="title">音视频下载器</span> <span class="tag" id="ver"></span></h1>
   </div>
-  <p class="sub" id="sub" data-i18n="sub">每行一个链接，支持 B站 / YouTube；下载后自动转成 wav（或 mp3）</p>
+  <p class="sub" id="sub" data-i18n="sub">左边下视频（默认带原声），右边下音频；每行一个链接。B站 / YouTube 专门适配过，Medal 等大多数网页视频站也能下，但没专门兼容，个别站可能只出音轨或只出画面。</p>
 
   <div class="banner" id="banner">
     <span id="bannerText"></span>
     <div class="bar"><i id="bar"></i></div>
   </div>
 
-  <textarea id="urls" placeholder="https://www.bilibili.com/video/BV1xxxxxxxxx
+  <div class="cols">
+    <div class="col">
+      <h2><span data-i18n="vTitle">视频</span> <small data-i18n="vHint">默认带原声带</small></h2>
+      <textarea id="vurls" placeholder="https://www.bilibili.com/video/BV1xxxxxxxxx
 https://www.youtube.com/watch?v=xxxxxxxxxxx"></textarea>
+      <div class="opts">
+        <label for="quality" data-i18n="quality">画质</label>
+        <select id="quality">
+          <option value="best" data-i18n="qBest">最佳</option>
+          <option value="1080">1080p</option>
+          <option value="720">720p</option>
+          <option value="480">480p</option>
+          <option value="360">360p</option>
+        </select>
+        <label for="container" data-i18n="container">容器</label>
+        <select id="container">
+          <option value="mp4">mp4</option>
+          <option value="mkv">mkv</option>
+        </select>
+      </div>
+      <button id="goVideo" class="primary go" data-i18n="goVideo">下载视频</button>
+    </div>
 
-  <div class="row">
-    <button id="go" class="primary" data-i18n="go">开始提取音频</button>
+    <div class="col">
+      <h2><span data-i18n="aTitle">音频</span> <small data-i18n="aHint">只留声音</small></h2>
+      <textarea id="aurls" placeholder="https://www.bilibili.com/video/BV1xxxxxxxxx
+https://www.youtube.com/watch?v=xxxxxxxxxxx"></textarea>
+      <div class="opts">
+        <label for="fmt" data-i18n="aFmt">格式</label>
+        <select id="fmt">
+          <option value="wav">wav</option>
+          <option value="mp3">mp3</option>
+        </select>
+      </div>
+      <button id="goAudio" class="primary alt go" data-i18n="goAudio">下载音频</button>
+    </div>
+  </div>
+
+  <div class="shared">
     <button id="pick" data-i18n="pick">改保存路径</button>
     <button id="login" data-i18n="login">登录 B站</button>
-    <select id="fmt">
-      <option value="wav">wav</option>
-      <option value="mp3">mp3</option>
-    </select>
   </div>
 
   <div class="dir"><span data-i18n="savedTo">保存到：</span><b id="outdir">-</b></div>
   <div class="dir" id="engine" style="opacity:.75"></div>
   <div class="dir" id="loginMsg" style="margin:-8px 0 12px;color:#8a93a6"></div>
+  <div class="prog" id="prog"><i id="progbar"></i></div>
   <pre id="log">等待任务…</pre>
 
   <div class="foot">
@@ -1220,10 +1419,18 @@ let lang = localStorage.getItem(LANG_KEY)
   || ((navigator.language || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en');
 
 const ZH = {
-  title: '音频下载器',
-  sub: '每行一个链接，支持 B站 / YouTube；下载后自动转成 wav（或 mp3）',
-  placeholder: 'https://www.bilibili.com/video/BV1xxxxxxxxx\nhttps://www.youtube.com/watch?v=xxxxxxxxxxx',
-  go: '开始提取音频',
+  title: '音视频下载器',
+  sub: '左边下视频（默认带原声），右边下音频；每行一个链接。B站 / YouTube 专门适配过，Medal 等大多数网页视频站也能下，但没专门兼容，个别站可能只出音轨或只出画面。',
+  vTitle: '视频',
+  vHint: '默认带原声带',
+  aTitle: '音频',
+  aHint: '只留声音',
+  quality: '画质',
+  qBest: '最佳',
+  container: '容器',
+  aFmt: '格式',
+  goVideo: '下载视频',
+  goAudio: '下载音频',
   pick: '改保存路径',
   login: '登录 B站',
   savedTo: '保存到：',
@@ -1234,7 +1441,12 @@ const ZH = {
   ready: '就绪',
   preparing: '准备下载引擎…',
   batchDone: (o, f) => '上一批结束：成功 ' + o + '，失败 ' + f,
-  runningLine: (cur, o, f) => '下载中 ' + cur + '  成功 ' + o + ' / 失败 ' + f,
+  runningLine: (cur, o, f, pct, stage) => {
+    let s = '下载中 ' + cur + '  成功 ' + o + ' / 失败 ' + f;
+    if (typeof pct === 'number' && pct >= 0) s += '  ' + pct.toFixed(1) + '%';
+    if (stage) s += '  ' + stage;
+    return s;
+  },
   quit: '关闭服务',
   confirmQuit: '关闭本地服务？关掉后网页就不能用了。',
   closed: '服务已关闭，可以直接关掉这个标签页了。',
@@ -1250,10 +1462,18 @@ const ZH = {
 };
 
 const EN = {
-  title: 'Audio Downloader',
-  sub: 'One link per line — Bilibili and YouTube are supported; audio is converted to WAV (or MP3).',
-  placeholder: 'https://www.bilibili.com/video/BV1xxxxxxxxx\nhttps://www.youtube.com/watch?v=xxxxxxxxxxx',
-  go: 'Start extracting',
+  title: 'Audio & Video Downloader',
+  sub: 'Video on the left (original audio kept), audio on the right — one link per line. Bilibili and YouTube are tuned; most other web video sites such as Medal also work, though not specifically supported — some may yield audio only or video only.',
+  vTitle: 'Video',
+  vHint: 'keeps the original audio',
+  aTitle: 'Audio',
+  aHint: 'sound only',
+  quality: 'Quality',
+  qBest: 'Best',
+  container: 'Container',
+  aFmt: 'Format',
+  goVideo: 'Download video',
+  goAudio: 'Download audio',
   pick: 'Change folder',
   login: 'Log in to Bilibili',
   savedTo: 'Saving to: ',
@@ -1264,7 +1484,12 @@ const EN = {
   ready: 'Ready',
   preparing: 'Preparing engines…',
   batchDone: (o, f) => 'Last batch finished: ' + o + ' ok, ' + f + ' failed',
-  runningLine: (cur, o, f) => 'Downloading ' + cur + '  ·  ' + o + ' ok / ' + f + ' failed',
+  runningLine: (cur, o, f, pct, stage) => {
+    let s = 'Downloading ' + cur + '  ·  ' + o + ' ok / ' + f + ' failed';
+    if (typeof pct === 'number' && pct >= 0) s += '  ' + pct.toFixed(1) + '%';
+    if (stage) s += '  ' + stage;
+    return s;
+  },
   quit: 'Shut down',
   confirmQuit: 'Shut down the local server? The page will stop working.',
   closed: 'Server stopped — you can close this tab now.',
@@ -1288,14 +1513,13 @@ function applyLang(next) {
   if (next) lang = next;
   const t = T();
   document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
-  document.title = 'AudioDL';
+  document.title = 'MediaDL';
   $('#title').textContent = t.title;
   $('#sub').textContent = t.sub;
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     const k = el.getAttribute('data-i18n');
     if (typeof t[k] === 'string') el.textContent = t[k];
   });
-  $('#urls').placeholder = t.placeholder;
   $('#langZh').classList.toggle('on', lang === 'zh');
   $('#langEn').classList.toggle('on', lang === 'en');
   localStorage.setItem(LANG_KEY, lang);
@@ -1327,7 +1551,10 @@ async function tick() {
     if (eng.ffmpeg) parts.push('ffmpeg (' + srcName(src.ffmpeg) + ')');
     $('#engine').textContent = t.engine + (parts.length ? parts.join('  +  ') : t.notReady);
     $('#ver').textContent = 'v' + (d.version || '');
+
     if (document.activeElement !== $('#fmt')) $('#fmt').value = d.fmt || 'wav';
+    if (document.activeElement !== $('#quality')) $('#quality').value = d.quality || 'best';
+    if (document.activeElement !== $('#container')) $('#container').value = d.container || 'mp4';
 
     const prep = d.prep || {};
     const banner = $('#banner');
@@ -1348,21 +1575,34 @@ async function tick() {
       ready = true;
     }
 
+    const running = d.status === 'running';
+    const pct = typeof d.progress === 'number' ? d.progress : -1;
+
     const dot = $('#dot');
     dot.className = 'dot';
     let text = t.ready;
     if (!ready) {
       text = t.preparing;
-    } else if (d.status === 'running') {
+    } else if (running) {
       dot.classList.add('run');
-      text = t.runningLine(d.current || '', d.ok, d.fail);
+      text = t.runningLine(d.current || '', d.ok, d.fail, pct, d.stage || '');
     } else if (d.status === 'done') {
       dot.classList.add(d.fail ? 'err' : 'done');
       text = t.batchDone(d.ok, d.fail);
     }
     $('#status').textContent = text;
-    $('#go').disabled = (d.status === 'running') || !ready;
-    $('#pick').disabled = d.status === 'running';
+
+    const prog = $('#prog');
+    if (running && pct >= 0) {
+      prog.classList.add('on');
+      $('#progbar').style.width = pct.toFixed(1) + '%';
+    } else if (!running) {
+      prog.classList.remove('on');
+    }
+
+    $('#goVideo').disabled = running || !ready;
+    $('#goAudio').disabled = running || !ready;
+    $('#pick').disabled = running;
 
     const lg = d.login || {};
     const btn = $('#login');
@@ -1385,21 +1625,39 @@ async function tick() {
   } catch (e) {}
 }
 
+function collect(id) {
+  return $(id).value.split(/[\s,;]+/).filter(u => /^https?:\/\//i.test(u));
+}
+
+async function startJob(mode) {
+  const urls = collect(mode === 'video' ? '#vurls' : '#aurls');
+  if (!urls.length) { alert(T().needUrl); return; }
+  const body = { urls, mode };
+  if (mode === 'video') {
+    body.quality = $('#quality').value;
+    body.container = $('#container').value;
+  } else {
+    body.fmt = $('#fmt').value;
+  }
+  const btn = mode === 'video' ? $('#goVideo') : $('#goAudio');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/start', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const d = await r.json();
+    if (!d.ok) alert(d.error || T().startFail);
+  } catch (e) {
+    alert(T().startFail);
+  }
+  tick();
+}
+
 $('#langZh').onclick = () => applyLang('zh');
 $('#langEn').onclick = () => applyLang('en');
-
-$('#go').onclick = async () => {
-  const raw = $('#urls').value;
-  const urls = raw.split(/[\s,;]+/).filter(u => /^https?:\/\//i.test(u));
-  if (!urls.length) { alert(T().needUrl); return; }
-  $('#go').disabled = true;
-  const r = await fetch('/api/start', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ urls, fmt: $('#fmt').value })
-  });
-  const d = await r.json();
-  if (!d.ok) { alert(d.error || T().startFail); $('#go').disabled = false; }
-};
+$('#goVideo').onclick = () => startJob('video');
+$('#goAudio').onclick = () => startJob('audio');
 
 $('#pick').onclick = async () => {
   $('#pick').disabled = true;
@@ -1439,7 +1697,12 @@ $('#quit').onclick = async (e) => {
 };
 
 document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !$('#go').disabled) $('#go').click();
+  if (!(e.ctrlKey || e.metaKey) || e.key !== 'Enter') return;
+  if (document.activeElement === $('#aurls')) {
+    if (!$('#goAudio').disabled) $('#goAudio').click();
+  } else if (!$('#goVideo').disabled) {
+    $('#goVideo').click();
+  }
 });
 
 applyLang(lang);

@@ -24,21 +24,26 @@ jobs:
       - name: Build
         run: |
           python -m PyInstaller --onefile --noconsole --clean --noconfirm `
-            --name AudioDL --icon icons/deepseek.ico `
+            --name MediaDL --optimize 2 --icon icons/deepseek.ico `
+            --exclude-module tkinter --exclude-module unittest --exclude-module pydoc `
+            --exclude-module doctest --exclude-module lib2to3 --exclude-module sqlite3 `
+            --exclude-module multiprocessing --exclude-module asyncio --exclude-module distutils `
+            --exclude-module setuptools --exclude-module curses --exclude-module xml `
+            --exclude-module decimal --exclude-module bz2 --exclude-module lzma `
             --version-file "${{ github.workspace }}\version_info.txt" `
             --distpath dist --workpath build audio_dl.py
 
       - name: Verify
         run: |
-          Get-Item dist/AudioDL.exe | Format-List Name, Length
-          (Get-Item dist/AudioDL.exe).VersionInfo | Format-List CompanyName, FileVersion, ProductName
+          Get-Item dist/MediaDL.exe | Format-List Name, Length
+          (Get-Item dist/MediaDL.exe).VersionInfo | Format-List CompanyName, FileVersion, ProductName
 
       - name: Package
         run: |
-          $zip = "AudioDL-${{ github.ref_name }}-win64.zip"
+          $zip = "MediaDL-${{ github.ref_name }}-win64.zip"
           New-Item -ItemType Directory -Force -Path pkg | Out-Null
           New-Item -ItemType Directory -Force -Path pkg\icons | Out-Null
-          Copy-Item dist\AudioDL.exe pkg\
+          Copy-Item dist\MediaDL.exe pkg\
           Copy-Item README.md pkg\
           Copy-Item README_en.md pkg\
           Copy-Item version_info.txt pkg\
@@ -50,7 +55,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: AudioDL-${{ github.ref_name }}-win64
+          name: MediaDL-${{ github.ref_name }}-win64
           path: ${{ env.ZIP }}
 
       - name: Attach to release

@@ -1,10 +1,10 @@
-# PyInstaller version resource for AudioDL.exe
+# PyInstaller version resource for MediaDL.exe
 # 注意：这**不是**数字签名，只是文件属性里显示的公司/产品名。
 # 真正签名需要购买 Code Signing Certificate，并用 signtool 签。
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(2, 2, 2, 0),
-    prodvers=(2, 2, 2, 0),
+    filevers=(3, 0, 0, 0),
+    prodvers=(3, 0, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,15 +17,15 @@ VSVersionInfo(
       StringTable(
         '080404b0',
         [
-          StringStruct('CompanyName', 'AudioDL'),
-          StringStruct('FileDescription', 'AudioDL - Bilibili / YouTube audio downloader'),
-          StringStruct('FileVersion', '2.2.2.0'),
-          StringStruct('InternalName', 'AudioDL'),
-          StringStruct('LegalCopyright', 'Copyright (c) 2026 AudioDL'),
-          StringStruct('OriginalFilename', 'AudioDL.exe'),
-          StringStruct('ProductName', 'AudioDL'),
-          StringStruct('ProductVersion', '2.2.2'),
-          StringStruct('Comments', 'Local web UI audio downloader')
+          StringStruct('CompanyName', 'MediaDL'),
+          StringStruct('FileDescription', 'MediaDL - Bilibili / YouTube audio & video downloader'),
+          StringStruct('FileVersion', '3.0.0.0'),
+          StringStruct('InternalName', 'MediaDL'),
+          StringStruct('LegalCopyright', 'Copyright (c) 2026 MediaDL'),
+          StringStruct('OriginalFilename', 'MediaDL.exe'),
+          StringStruct('ProductName', 'MediaDL'),
+          StringStruct('ProductVersion', '3.0.0'),
+          StringStruct('Comments', 'Local web UI audio & video downloader')
         ]
       )
     ]),

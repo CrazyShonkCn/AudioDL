@@ -1,8 +1,8 @@
-# Build AudioDL.exe (single file, no console window) into .\dist
+# Build MediaDL.exe (single file, no console window) into .\dist
 #
 #   powershell -ExecutionPolicy Bypass -File .\build.ps1
 #
-# Output: .\dist\AudioDL.exe
+# Output: .\dist\MediaDL.exe
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Push-Location $root
@@ -18,22 +18,35 @@ try {
     $icon = Join-Path $root 'icons\deepseek.ico'
     $ver = Join-Path $root 'version_info.txt'
 
-    Write-Host '[2/2] building AudioDL.exe ...' -ForegroundColor Cyan
+    # 裁体积：去掉确定用不到的标准库，8.3 MB -> 7.4 MB。
+    # 千万别加 unicodedata（socket.getfqdn 要 encodings.idna）和 zipfile
+    # （PyInstaller 自己的 runtime hook pyi_rth_inspect 要它），加了 exe 一启动就崩。
+    $exclude = @(
+        'tkinter', '_tkinter', 'unittest', 'test', 'pydoc', 'doctest', 'lib2to3',
+        'sqlite3', 'multiprocessing', 'concurrent', 'asyncio', 'distutils',
+        'setuptools', 'pkg_resources', 'curses', 'xml', 'xmlrpc',
+        'decimal', 'bz2', 'lzma', '_bz2', '_lzma', '_decimal'
+    )
+    $excludeArgs = @($exclude | ForEach-Object { "--exclude-module=$_" })
+
+    Write-Host '[2/2] building MediaDL.exe ...' -ForegroundColor Cyan
     python -m PyInstaller `
         --onefile `
         --noconsole `
         --clean `
         --noconfirm `
-        --name AudioDL `
+        --optimize 2 `
+        --name MediaDL `
         --icon $icon `
         --version-file $ver `
         --distpath dist `
         --workpath build `
         --specpath build `
+        @excludeArgs `
         audio_dl.py
 
-    $exe = Join-Path $root 'dist\AudioDL.exe'
-    if (-not (Test-Path $exe)) { throw 'build finished but dist\AudioDL.exe is missing' }
+    $exe = Join-Path $root 'dist\MediaDL.exe'
+    if (-not (Test-Path $exe)) { throw 'build finished but dist\MediaDL.exe is missing' }
     $size = [math]::Round((Get-Item $exe).Length / 1MB, 1)
     Write-Host "`nOK: $exe ($size MB)" -ForegroundColor Green
 }
