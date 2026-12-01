@@ -1,195 +1,57 @@
 # MediaDL
 
-> A **local audio & video downloader**: paste a link, keep the video as MP4 (with its
-> original audio), or extract just the sound as WAV / MP3. Single-file exe, no install,
-> no Python, no configuration.
+A local web UI for MP4/MKV video and WAV/MP3 audio, with quality selection, serial batches, cancellation, unfinished-task retries and Chinese/English controls.
 
-[中文](README.md) | **English**
+**3.0.1 is prepared for release and has not been published.** Versions before 3.0 support audio only. MediaDL uses yt-dlp. Other sites such as Medal may work, depending on the URL, account permissions, site changes and engine version. Universal compatibility and DRM are not supported.
 
-> **Versions before 3.0 (2.0 / 2.1 / 2.2) only downloaded audio.** Video (MP4 / MKV) arrived in 3.0;
-> upgrading from 2.x keeps your login and settings.
-
-> **Not just Bilibili / YouTube.** The tool is built on yt-dlp, so most web video sites
-> work too — Weibo, Twitter/X, TikTok, Twitch, Vimeo, Medal, videos embedded in forums
-> and blogs, and anything else yt-dlp recognises. They are **not** specifically
-> supported, though: on some sites you may only get audio, or only video, or nothing at
-> all (login walls, DRM, unusual players). Treat those as a bonus. Only Bilibili and
-> YouTube have been tested and tuned.
-
-> The UI switches between 中文 / EN with the two buttons in the top-left. In the English
-> UI the buttons are `Download video` / `Download audio`, `Change folder`, `Shut down`,
-> and `Log in to Bilibili` / `Switch account`.
-
-## Features
-
-- **Web UI** — opens `http://127.0.0.1:8791` in your browser; no command line needed
-- **Two columns: video and audio** — paste video links on the left for MP4 (audio included),
-  audio links on the right for sound only; both share one output folder
-- **Quality and container** — best / 1080p / 720p / 480p / 360p, MP4 or MKV
-- **Batch downloads** — paste many links at once; one failure does not stop the rest
-- **Format conversion** — WAV (uncompressed) or MP3
-- **Bilingual UI** — one-click 中文 / EN switch
-- **Bilibili login** — a built-in login window; credentials are kept locally and unlock
-  higher-bitrate audio
-- **Zero dependencies** — yt-dlp and ffmpeg are downloaded on first run, then it works offline
-- **Reuses existing engines** — if ffmpeg / yt-dlp are already installed (PATH, registry
-  App Paths, `C:\ffmpeg\bin`, Scoop, Chocolatey, WinGet) they are used as-is and the
-  ~120 MB download is skipped
-- **Fully local** — no server, no uploads, only the download itself touches the network
-
-## About video downloads
-
-- Videos keep their **original audio**: on Bilibili the streams are merged, on YouTube a
-  H.264 + AAC pair is preferred so the resulting MP4 plays in Windows' own player and in
-  most editors. (The default pick would be AV1 + Opus, which many players refuse to play —
-  black screen, no sound.)
-- Choose MKV for maximum quality: codecs that MP4 cannot hold (AV1, VP9, Opus) fit in MKV,
-  but general player support is weaker.
-- With "best" the actual resolution depends on the source and on your login state
-  (Bilibili needs a login for HD).
-- The progress bar shows a percentage and the current stage (download / merge / transcode).
+[中文](README.md)
 
 ## Quick start
 
-1. Download `MediaDL-v3.0.0-win64.zip` from Releases and unzip it anywhere — one unzip,
-   the files sit right there
-2. Double-click `MediaDL.exe`; no installer, no Python
-3. The browser opens automatically (otherwise visit `http://127.0.0.1:8791`)
-4. Paste links on the left and press `Download video`, or on the right and press
-   `Download audio`
+Unpack MediaDL-v3.0.1-win64.zip and launch MediaDL.exe on Windows 10/11 x64. No Python installation is needed. The browser opens a loopback address, normally http://127.0.0.1:8791/ . Occupied ports trigger fallback; relaunching opens the existing instance.
 
-> Closing the page (all tabs) shuts the server down a few seconds later. With no page
-> connected at all it exits after 90 seconds.
+Existing engines are detected. Missing yt-dlp/FFmpeg files are downloaded from official sources, checked against SHA256 and tested before installation. Setup and downloading online media require internet access.
 
-The first run downloads yt-dlp and ffmpeg (~120 MB, progress bar at the top). Existing
-installations are detected first: program `bin\` → registry App Paths → `PATH` →
-`C:\ffmpeg\bin`, `C:\Program Files\ffmpeg\bin`, Scoop `shims`, Chocolatey `bin`,
-WinGet `Links`. The "Engine:" line in the UI says where each component came from.
+Paste one HTTP(S) URL per line in the video or audio column, choose quality/format and download. Up to 200 URLs, deduplicated. Both columns share a destination. Each batch uses a fixed snapshot of its starting settings. 中文 / EN changes language without resetting choices. Engine logs and some diagnostic messages retain their original language.
 
-## Bilibili login (optional, recommended)
+## Reliability changes
 
-Logging in unlocks high-bitrate audio and HD video.
+- Closing/suspending the page no longer stops downloads. The service stays running by default. Shut down explicitly cancels active subprocesses and exits. Relaunching the exe returns to the running instance.
+- Local choices are no longer overwritten by polling. Connection loss is shown explicitly.
+- Atomic job admission, an instance mutex and per-URL caches prevent overlapping work.
+- Cancel, retry unfinished work, result paths, open folder, repair/update engines and clear login caches.
+- Silent subprocess deadlines, bounded network retries and process-tree cancellation reduce hangs.
+- Temporary downloads use the selected volume's .mediadl-cache directory. Retry retains partial data where the engine/site supports resuming.
+- last_job.json preserves pending URLs and results. Recovery is manual; retry uses current UI options.
+- Damaged binaries are rejected. Downloads are verified before atomic replacement; certificate validation is never disabled.
+- Node from PATH is enabled for YouTube JS challenges. Use a Node version supported by yt-dlp. Missing runtimes may restrict formats; relevant warnings remain visible.
+- Folder controls stay disabled while a dialog is pending. API origins and request sizes are checked.
 
-1. Press `Log in to Bilibili` — a separate browser window opens
-2. Scan the QR code or sign in
-3. Press `Save login` back in the main window until it says `logged in (N cookies)`
+## Formats
 
-Cookies are stored in `%LOCALAPPDATA%\AudioDL\bilibili_cookies.txt` and never leave your
-machine. Use `Switch account` to log in as someone else.
+Quality choices are resolution ceilings, not upscaling requests. MP4 prefers H.264/AAC and remuxes when needed. WebM is no longer accepted as MP4 success. Incompatible codecs cause failure with a suggestion to try MKV; no implicit lossy encoding occurs. MP4 does not guarantee every player's codec support. Original audio is retained if supplied by the source.
 
-> The login window uses its own profile directory (`%LOCALAPPDATA%\AudioDL\bili_profile`),
-> completely separate from your normal Edge / Chrome profile.
+## Engines and login
 
-## Files
+Repair engines restores missing/damaged files. Update yt-dlp installs the verified official executable in MediaDL's own directory without modifying reused system copies. Updates are blocked during downloads. FFmpeg is not automatically upgraded. Network/certificate/checksum failures are reported, not bypassed.
 
-> The runtime folder keeps the old `AudioDL` name on purpose: upgrading from 2.x then keeps your
-> login, settings and already-downloaded yt-dlp / ffmpeg in place.
+Automatic setup includes ffmpeg.exe without a separate ffprobe. Some post-processing may warn about metadata probing. MP3, MP4 and one Medal sample passed testing; this does not establish that all post-processing works without ffprobe.
 
-| What | Where |
-| --- | --- |
-| Downloaded video / audio | `C:\Users\<you>\Downloads` by default, changeable with `Change folder` |
-| Runtime data | `%LOCALAPPDATA%\AudioDL\` |
-| yt-dlp / ffmpeg | `%LOCALAPPDATA%\AudioDL\bin\` |
-| Bilibili cookies | `%LOCALAPPDATA%\AudioDL\bilibili_cookies.txt` |
-| Log | `%LOCALAPPDATA%\AudioDL\MediaDL.log` |
+Bilibili login uses an isolated Edge/Chrome profile. Complete login yourself, then save in the main page. Saved cookies can expire. Clear login cache removes only selected Cache, Code Cache, GPU/shader directories when no login/download is active; Cookies, Local Storage and IndexedDB remain. Caches can regrow.
 
-## Requirements
+## Files and upgrading
 
-- Windows 10 / 11, 64-bit
-- Network access to the target site (YouTube access is your own problem)
-- No Python, ffmpeg or anything else needed
+Settings, engines, login files, logs and last_job.json remain under `%LOCALAPPDATA%/AudioDL/` for upgrade compatibility. Download caches are in the destination's .mediadl-cache; finished files go to the chosen folder, Downloads by default.
 
-## FAQ
+Shut down the old instance, back up its exe and replace it. Clear download caches only when no work or recovery is needed. The service listens on loopback, not the public network. Downloads contact source sites and engine providers; there is no media-upload feature. The exe is unsigned; third-party engines retain their own licenses.
 
-**"Windows protected your PC"?**
-The exe is not code-signed, so SmartScreen warns. Click "More info" → "Run anyway".
-The source is in this repository; you can read it and build it yourself.
+## Build
 
-**The folder picker opened behind other windows?**
-That was a 2.2.2 bug (a background process' dialog has no foreground rights). Fixed in
-3.0.0 — the dialog now comes to the front.
-
-**567 / 403 / download failed?**
-Bilibili has several CDN nodes and some reject certain regions. The tool retries other
-nodes automatically. If a whole batch fails, the login has probably expired — log in again.
-
-**"This video may be deleted or geo-restricted"?**
-That is yt-dlp reporting a removed, private or region-locked video, not a tool problem.
-Some Bilibili videos block non-Chinese IPs outright.
-
-**The downloaded video will not play?**
-Check the container. MP4 is forced to H.264 + AAC (widest support); MKV may contain
-AV1 / VP9 / Opus and needs a recent player.
-
-**Change the port?**
-Edit `PORT = 8791` in the source and rebuild.
-
-**Two instances?**
-The second one detects the running server, opens the browser at it and exits.
-
-## HTTP API
-
-Once the server runs, scripts can drive it:
-
-| Method | Path | Description |
-| --- | --- | --- |
-| GET | `/api/ping` | Liveness and version |
-| GET | `/api/state` | Status, progress, logs, output folder, quality settings, cookie state |
-| POST | `/api/start` | Start a job (see below) |
-| POST | `/api/outdir` | `{"outdir": "D:\\video"}` — shared output folder |
-| POST | `/api/pick` | Open the native folder picker, returns the chosen path |
-| POST | `/api/login/start` | Open the Bilibili login window |
-| POST | `/api/login/save` | Save the current cookies |
-| POST | `/api/login/close` | Close the login window |
-| POST | `/api/quit` | Shut down |
-| POST | `/api/bye` | Sent by the page on unload; exits a few seconds later |
-
-`/api/start` bodies:
-
-```json
-{"urls": ["https://www.youtube.com/watch?v=..."], "mode": "video", "quality": "720", "container": "mp4"}
-{"urls": ["https://www.bilibili.com/video/BV..."], "mode": "audio", "fmt": "mp3"}
-```
-
-- `mode`: `video` or `audio`
-- `quality` (video only): `best` / `1080` / `720` / `480` / `360`
-- `container` (video only): `mp4` / `mkv`
-- `fmt` (audio only): `wav` / `mp3`
-
-## Build it yourself
-
-Python 3.10+:
+Python 3.12 x64; the shared local/CI script pins PyInstaller 6.22.3.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
+python -m unittest discover -s tests -v
+./build.ps1
 ```
 
-or manually:
-
-```bash
-pip install pyinstaller
-pyinstaller --onefile --noconsole --name MediaDL ^
-  --icon icons/deepseek.ico --version-file version_info.txt audio_dl.py
-```
-
-The result is `dist\MediaDL.exe` (~7.4 MB). Installing [UPX](https://upx.github.io/) before
-building lets PyInstaller compress the embedded Python runtime, shrinking it further at the
-cost of a few dozen milliseconds at startup (and the occasional antivirus false positive).
-
-> Do not run the exe from a OneDrive-synced folder: the one-file unpack fails there
-> (`Could not create temporary directory`).
-
-## Stack
-
-Pure Python standard library: `http.server` for the UI, `urllib` for downloads, a minimal
-WebSocket client over CDP for cookies, `subprocess` to drive yt-dlp and ffmpeg.
-
-## Disclaimer
-
-For personal study and backing up content you are allowed to access. Downloaded media
-belongs to its authors and platforms; do not redistribute or sell it. You are responsible
-for complying with each site's terms of service and local law.
-
-## License
-
-[MIT](LICENSE)
+Output: dist/MediaDL.exe. Build resources remain in the source archive; the distribution avoids duplicate embedded icon/version inputs. See the accompanying report for online audio/video, cross-volume and bilingual download validation. Publishing a tag/Release is a separate authorized step.

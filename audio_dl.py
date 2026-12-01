@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
 """
-MediaDL - local web audio downloader (Bilibili / YouTube -> wav|mp3)
+MediaDL - local web audio/video downloader (MP4/MKV/WAV/MP3)
 
 Portable build: single .exe. On first run it downloads yt-dlp.exe and
-ffmpeg.exe into %LOCALAPPDATA%\\MediaDL\\bin (about 150 MB, once).
+ffmpeg.exe into %LOCALAPPDATA%\\AudioDL\\bin (about 150 MB, once).
 Everything else lives in the same folder (settings.json, cookies, log).
 
 Dev run:   python audio_dl.py
 Frozen run: MediaDL.exe   (opens http://127.0.0.1:8791/)
 """
+import hashlib
+import queue
+import secrets
+from urllib.parse import urlsplit
 import base64
 import errno
 import json
@@ -31,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 APP_NAME = "MediaDL"
 # 2.x 叫 AudioDL，数据目录沿用旧名，升级上来才不会丢登录态和设置
 LEGACY_NAME = "AudioDL"
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.0.1"
 CREATE_NO_WINDOW = 0x08000000
 UA_BROWSER = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -88,7 +92,9 @@ def load_settings():
     data = dict(DEFAULT_SETTINGS)
     try:
         with open(SETTINGS_PATH, "r", encoding="utf-8") as fh:
-            data.update(json.load(fh))
+            loaded = json.load(fh)
+        if isinstance(loaded, dict):
+            data.update({k: v for k, v in loaded.items() if k in data and isinstance(v, str)})
     except Exception:
         pass
     if not os.path.isdir(data.get("outdir") or ""):
@@ -119,11 +125,11 @@ SETTINGS = load_settings()
 # ------------------------------------------------------------- auto shutdown
 # 网页全部关掉后自动退出进程，避免每次关浏览器 exe 还在后台跑。
 _SHUT_LOCK = threading.Lock()
-_STARTED_AT = time.time()
+_STARTED_AT = time.monotonic()
 _LAST_SEEN = _STARTED_AT
 _BYE_AT = 0.0
 _EVER_SEEN = False
-IDLE_SECONDS = float(os.environ.get("AUDIODL_IDLE_SECONDS", "90"))
+IDLE_SECONDS = float(os.environ.get("AUDIODL_IDLE_SECONDS", "0"))
 BYE_GRACE = float(os.environ.get("AUDIODL_BYE_GRACE", "8"))
 WARMUP_SECONDS = float(os.environ.get("AUDIODL_WARMUP_SECONDS", "180"))
 
@@ -131,7 +137,7 @@ WARMUP_SECONDS = float(os.environ.get("AUDIODL_WARMUP_SECONDS", "180"))
 def touch_page(bye=False):
     """记录页面活动时间；bye=True 表示页面正在关闭。"""
     global _LAST_SEEN, _BYE_AT, _EVER_SEEN
-    now = time.time()
+    now = time.monotonic()
     with _SHUT_LOCK:
         _LAST_SEEN = now
         _EVER_SEEN = True
@@ -143,19 +149,19 @@ def _watchdog():
           % (IDLE_SECONDS, BYE_GRACE, WARMUP_SECONDS, PORT), flush=True)
     while True:
         time.sleep(1.5)
-        now = time.time()
+        now = time.monotonic()
         with _SHUT_LOCK:
             last, bye, seen = _LAST_SEEN, _BYE_AT, _EVER_SEEN
         try:
+            if JOB.status == "running" or not PREP["done"] or LOGIN["open"]:
+                continue
             if not seen:
                 if now - _STARTED_AT > WARMUP_SECONDS:
                     print("[watchdog] no page ever opened, exiting", flush=True)
                     os._exit(0)
                 continue
-            if bye and now - bye >= BYE_GRACE:
-                print("[watchdog] page closed (bye), exiting", flush=True)
-                os._exit(0)
-            if now - last >= IDLE_SECONDS:
+            # Page closure is not a reliable lifecycle signal (sleeping/discarded tabs).
+            if IDLE_SECONDS > 0 and now - last >= IDLE_SECONDS:
                 print("[watchdog] no page for %.0f s, exiting" % (now - last), flush=True)
                 os._exit(0)
         except Exception:
@@ -237,7 +243,7 @@ def find_binary(name):
     exe = name + ".exe"
     for folder in (BIN_DIR, APP_DIR, os.path.join(APP_DIR, "bin")):
         path = os.path.join(folder, exe)
-        if os.path.isfile(path):
+        if _works(path, name):
             _BIN_CACHE[name] = path
             BIN_SOURCE[name] = "内置"
             return path
@@ -247,7 +253,7 @@ def find_binary(name):
         BIN_SOURCE[name] = source
         return path
     path = os.path.join(LEGACY_BIN, exe)
-    if os.path.isfile(path):
+    if _works(path, name):
         _BIN_CACHE[name] = path
         BIN_SOURCE[name] = "旧目录"
         return path
@@ -298,68 +304,31 @@ def _curl_path():
 
 
 def _curl_download(url, dest, label="", referer="", ua=None):
-    """用 curl 下载并汇报进度，成功返回 True。"""
     curl = _curl_path()
     if not curl:
         return False
     tmp = dest + ".part"
-    try:
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-    except Exception:
-        pass
-    cmd = [curl, "-L", "--fail", "--progress-bar",
-           "--retry", "3", "--retry-delay", "2", "--connect-timeout", "20",
-           "-o", tmp, url]
-    if referer:
-        cmd += ["-H", "Referer: " + referer]
-    if ua:
-        cmd += ["-H", "User-Agent: " + ua]
-    try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                creationflags=CREATE_NO_WINDOW)
-    except Exception:
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    cmd = [curl, "-L", "--fail", "--silent", "--show-error", "--retry", "3",
+           "--connect-timeout", "20", "--max-time", "3600", "--speed-limit", "1024",
+           "--speed-time", "60", "-o", tmp, url]
+    if referer: cmd += ["-H", "Referer: " + referer]
+    if ua: cmd += ["-H", "User-Agent: " + ua]
+    if run_live(cmd, timeout=3700) != 0:
         return False
-    buf = ""
-    last = -1
-    try:
-        while True:
-            chunk = proc.stderr.read(160)
-            if not chunk:
-                break
-            buf += chunk.decode("utf-8", "replace")
-            for m in re.finditer(r"(\d{1,3}(?:\.\d+)?)%", buf):
-                pct = int(float(m.group(1)))
-                if pct != last and label:
-                    last = pct
-                    _set_prep(stage="%s %d%%" % (label, pct), pct=pct)
-            buf = buf[-60:]
-        proc.wait()
-    except Exception:
-        try:
-            proc.kill()
-        except Exception:
-            pass
-    ok = proc.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0
-    if not ok:
-        try:
-            os.remove(tmp)
-        except Exception:
-            pass
+    if not os.path.isfile(tmp) or not os.path.getsize(tmp):
         return False
     os.replace(tmp, dest)
     return True
 
-
 def _download(url, dest, label):
     if _curl_download(url, dest, label):
         return
-    # 回退：urllib。部分镜像只发叶子证书，这里放宽校验（文件本身有版本校验/来源固定）
+    # Verified HTTPS only; never bypass certificate failures.
     tmp = dest + ".part"
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     req = urllib.request.Request(url, headers={"User-Agent": "MediaDL/" + APP_VERSION})
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
     with urllib.request.urlopen(req, timeout=60, context=ctx) as resp, open(tmp, "wb") as fh:
         total = int(resp.headers.get("Content-Length") or 0)
         got = 0
@@ -372,10 +341,12 @@ def _download(url, dest, label):
             got += len(chunk)
             if total:
                 pct = int(got * 100 / total)
-                now = time.time()
+                now = time.monotonic()
                 if pct != last and now - last > 0.4:
                     last = now
                     _set_prep(stage="%s %d%%" % (label, pct), pct=pct)
+    if total and got != total:
+        raise OSError("下载不完整，请重试")
     os.replace(tmp, dest)
 
 
@@ -407,11 +378,17 @@ def ensure_binaries():
         os.makedirs(BIN_DIR, exist_ok=True)
         if need_yt:
             _set_prep(stage="下载 yt-dlp…", pct=0)
-            _download(YTDLP_URL, os.path.join(BIN_DIR, "yt-dlp.exe"), "yt-dlp")
+            staged = os.path.join(BIN_DIR, "yt-dlp.new.exe")
+            _download(YTDLP_URL, staged, "yt-dlp")
+            verify_download(staged, "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS", "yt-dlp.exe")
+            if not _works(staged, "yt-dlp"):
+                raise OSError("yt-dlp 验证失败")
+            os.replace(staged, os.path.join(BIN_DIR, "yt-dlp.exe"))
         if need_ff:
             _set_prep(stage="下载 ffmpeg（约 120 MB，只需一次）…", pct=0)
             archive = os.path.join(BIN_DIR, "ffmpeg.zip")
             _download(FFMPEG_URL, archive, "ffmpeg")
+            verify_download(archive, FFMPEG_URL + ".sha256", "ffmpeg-release-essentials.zip")
             _set_prep(stage="解压 ffmpeg…", pct=99)
             with zipfile.ZipFile(archive) as zf:
                 target = None
@@ -421,8 +398,12 @@ def ensure_binaries():
                         break
                 if not target:
                     raise RuntimeError("zip 里没找到 bin/ffmpeg.exe")
-                with zf.open(target) as src, open(os.path.join(BIN_DIR, "ffmpeg.exe"), "wb") as dst:
+                with zf.open(target) as src, open(os.path.join(BIN_DIR, "ffmpeg.new.exe"), "wb") as dst:
                     shutil.copyfileobj(src, dst)
+            staged = os.path.join(BIN_DIR, "ffmpeg.new.exe")
+            if not _works(staged, "ffmpeg"):
+                raise OSError("ffmpeg 验证失败")
+            os.replace(staged, os.path.join(BIN_DIR, "ffmpeg.exe"))
             try:
                 os.remove(archive)
             except Exception:
@@ -452,6 +433,8 @@ class Job:
         self.mode = "audio"
         self.progress = -1.0
         self.stage = ""
+        self.failed_urls = []
+        self.results = []
 
     def log(self, msg):
         text = str(msg)
@@ -493,6 +476,8 @@ class Job:
                 "mode": self.mode,
                 "progress": self.progress,
                 "stage": self.stage,
+                "failed_urls": list(self.failed_urls),
+                "results": list(self.results),
             }
 
 
@@ -503,7 +488,10 @@ JOB = Job()
 def safe_name(text, limit=110):
     text = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", text or "")
     text = re.sub(r"\s+", " ", text).strip().strip(".").strip()
-    return (text[:limit] or "audio").strip()
+    text = (text[:limit] or "audio").rstrip(" .")
+    if re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", text, re.I):
+        text = "_" + text
+    return text
 
 
 def unique_path(path):
@@ -574,46 +562,52 @@ def tmp_dir(sub=""):
 
 
 def fresh_dir(sub):
-    """每个任务一个干净的临时子目录，不再清空整个 _tmp。"""
-    path = tmp_dir(sub)
-    try:
-        for name in os.listdir(path):
-            full = os.path.join(path, name)
-            if os.path.isdir(full):
-                shutil.rmtree(full, ignore_errors=True)
-            else:
-                try:
-                    os.remove(full)
-                except OSError:
-                    pass
-    except OSError:
-        pass
+    # Stable per-URL cache on the destination volume enables retry/resume.
+    options = getattr(_TASK, "options", SETTINGS)
+    key = hashlib.sha256((sub + getattr(_TASK, "url", "")).encode()).hexdigest()[:20]
+    path = os.path.join(options["outdir"], ".mediadl-cache", key)
+    os.makedirs(path, exist_ok=True)
     return path
 
 
-def run_live(cmd, timeout=2400):
-    shown = os.path.basename(cmd[0])
-    JOB.log(shown + " " + " ".join(a for a in cmd[1:] if a.startswith("-"))[:120])
+def run_live(cmd, timeout=2400, capture=None):
+    """Drain output independently; a silent child cannot defeat the deadline."""
+    if _CANCEL.is_set():
+        return 130
     try:
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            env=ENV, text=True, encoding="utf-8", errors="replace",
-            creationflags=CREATE_NO_WINDOW,
-        )
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env=ENV, text=True, encoding="utf-8", errors="replace", creationflags=CREATE_NO_WINDOW)
     except Exception as exc:
         JOB.log("启动失败: %s" % exc)
         return 1
-    start = time.time()
-    for line in proc.stdout:
-        line = line.rstrip()
-        if line:
-            JOB.log(line[:260])
-        if time.time() - start > timeout:
-            proc.kill()
-            JOB.log("超时，已终止")
-            return 1
-    return proc.wait()
-
+    with _PROC_LOCK: _PROCS.add(proc)
+    lines = queue.Queue()
+    def read():
+        try:
+            for line in proc.stdout: lines.put(line.rstrip())
+        finally:
+            lines.put(None)
+            proc.stdout.close()
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    last = time.monotonic()
+    ended = False
+    try:
+        while not ended or proc.poll() is None:
+            if _CANCEL.is_set() or time.monotonic() - last > timeout:
+                kill_tree(proc)
+                JOB.log("已取消" if _CANCEL.is_set() else "长时间无进展，已终止；可以重试")
+                return 130 if _CANCEL.is_set() else 124
+            try: line = lines.get(timeout=0.1)
+            except queue.Empty: continue
+            if line is None: ended = True
+            elif line:
+                last = time.monotonic()
+                if capture is not None: capture.append(line)
+                else: JOB.log(line[:500])
+        return proc.wait()
+    finally:
+        with _PROC_LOCK: _PROCS.discard(proc)
 
 def cookie_args(url):
     if "bilibili" not in url and "b23.tv" not in url:
@@ -623,41 +617,17 @@ def cookie_args(url):
 
 
 def get_title(url):
-    ytdlp = find_binary("yt-dlp")
-    if not ytdlp:
-        return ""
-    try:
-        proc = subprocess.run(
-            [ytdlp, "--print", "%(title)s", "--no-warnings", "--no-playlist",
-             "--encoding", "utf-8"] + cookie_args(url) + [url],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            env=ENV, creationflags=CREATE_NO_WINDOW, timeout=180,
-        )
-        lines = [x.strip() for x in (proc.stdout or "").splitlines() if x.strip()]
-        return lines[0] if lines else ""
-    except Exception:
-        return ""
+    lines = []
+    cmd = engine_args() + ["--quiet", "--print", "%(title)s", "--no-playlist", "--encoding", "utf-8"] + cookie_args(url) + [url]
+    return lines[-1] if run_live(cmd, timeout=180, capture=lines) == 0 and lines else ""
 
 
 def get_direct(url):
-    ytdlp = find_binary("yt-dlp")
-    if not ytdlp:
-        return None
-    try:
-        proc = subprocess.run(
-            [ytdlp, "-f", "bestaudio/best", "-g", "--no-warnings",
-             "--no-playlist", "--encoding", "utf-8"] + cookie_args(url) + [url],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            env=ENV, creationflags=CREATE_NO_WINDOW, timeout=180,
-        )
-        for line in (proc.stdout or "").splitlines():
-            line = line.strip()
-            if line.startswith("http"):
-                return line
-    except Exception:
-        pass
+    lines = []
+    cmd = engine_args() + ["-f", "bestaudio/best", "-g", "--no-playlist", "--encoding", "utf-8"] + cookie_args(url) + [url]
+    if run_live(cmd, timeout=180, capture=lines) == 0:
+        return next((line for line in lines if line.startswith("http")), None)
     return None
-
 
 def http_download(url, dest, referer="", timeout=1800):
     """下载直链：优先 curl.exe（证书/防盗链都更稳），失败回退 urllib。返回字节数或 0。"""
@@ -676,8 +646,7 @@ def http_download(url, dest, referer="", timeout=1800):
     try:
         req = urllib.request.Request(url, headers=headers)
         ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+        started = time.monotonic()
         with urllib.request.urlopen(req, timeout=60, context=ctx) as resp, open(tmp, "wb") as fh:
             total = int(resp.headers.get("Content-Length") or 0)
             got = 0
@@ -688,13 +657,17 @@ def http_download(url, dest, referer="", timeout=1800):
                     break
                 fh.write(chunk)
                 got += len(chunk)
-                if got > timeout * 1024 * 1024:  # hard ceiling sanity
-                    break
+                if _CANCEL.is_set():
+                    raise OSError("已取消")
+                if time.monotonic() - started > timeout:
+                    raise TimeoutError("下载超时")
                 if total:
                     pct = int(got * 100 / total)
                     if pct != last_pct and pct % 10 == 0:
                         last_pct = pct
                         JOB.log("  下载中 %d%%" % pct)
+        if total and got != total:
+            raise OSError("下载不完整")
         os.replace(tmp, dest)
         return os.path.getsize(dest)
     except Exception as exc:
@@ -720,8 +693,8 @@ def dl_with_ytdlp(url, target, fmt, tag="audio"):
         JOB.log("缺少 yt-dlp")
         return None
     work = fresh_dir(tag)
-    cmd = [ytdlp, "-x", "--audio-format", fmt, "--audio-quality", "0",
-           "--no-warnings", "--no-playlist", "--no-mtime", "--encoding", "utf-8",
+    cmd = engine_args() + ["-x", "--audio-format", fmt, "--audio-quality", "0",
+           "--no-playlist", "--no-mtime", "--encoding", "utf-8",
            "--newline", "--progress"]
     if ffmpeg:
         cmd += ["--ffmpeg-location", os.path.dirname(ffmpeg)]
@@ -757,8 +730,8 @@ def dl_video(url, outdir, quality="best", container="mp4", tag="video"):
     if container not in VIDEO_CONTAINERS:
         container = "mp4"
     work = fresh_dir(tag)
-    cmd = [ytdlp, "-f", vfmt, "--merge-output-format", container,
-           "--no-warnings", "--no-playlist", "--no-mtime", "--encoding", "utf-8",
+    cmd = engine_args() + ["-f", vfmt, "--merge-output-format", container, "--remux-video", container,
+           "--no-playlist", "--no-mtime", "--encoding", "utf-8",
            "--newline", "--progress",
            "--ffmpeg-location", os.path.dirname(ffmpeg)]
     if container == "mp4":
@@ -772,10 +745,7 @@ def dl_video(url, outdir, quality="best", container="mp4", tag="video"):
         return None
     produced = newest_file(work, "." + container)
     if not produced:
-        for ext in VIDEO_EXTS:
-            produced = newest_file(work, ext)
-            if produced:
-                break
+        JOB.log("输出未符合所选容器；请尝试 MKV。不会将其他格式冒充成功。")
     if not produced:
         JOB.log("没找到输出文件")
         return None
@@ -809,7 +779,7 @@ def dl_bilibili(url, outdir, fmt):
         JOB.log("B站：直链下载（第 %d 次，节点 %s）" % (attempt, host))
         size = http_download(direct, raw, referer="https://www.bilibili.com/")
         if size > 1024:
-            out = unique_path(target)
+            out = os.path.join(work, "converted." + fmt)
             cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
                    "-i", raw] + ffmpeg_codec(fmt) + [out]
             if run_live(cmd) == 0 and os.path.exists(out):
@@ -817,26 +787,34 @@ def dl_bilibili(url, outdir, fmt):
                     os.remove(raw)
                 except Exception:
                     pass
-                return out
+                return publish_audio(out, target)
+        if _CANCEL.is_set():
+            return None
         JOB.log("  这个节点不行（567/超时），换下一个")
     JOB.log("直链都不行，回退 yt-dlp")
     return dl_with_ytdlp(url, target, fmt, tag="bili_fallback")
 
 
 def download_one(url, mode="audio"):
-    outdir = SETTINGS["outdir"]
-    fmt = SETTINGS.get("fmt", "wav")
+    options = getattr(_TASK, "options", SETTINGS)
+    _TASK.url = url
+    outdir = options["outdir"]
+    fmt = options.get("fmt", "wav")
     JOB.log("—" * 40)
     JOB.log("处理: " + url)
     if mode == "video":
-        return dl_video(url, outdir, SETTINGS.get("quality", "best"),
-                        SETTINGS.get("container", "mp4"))
+        return dl_video(url, outdir, options.get("quality", "best"),
+                        options.get("container", "mp4"))
     if "bilibili.com" in url or "b23.tv" in url:
         return dl_bilibili(url, outdir, fmt)
     return dl_with_ytdlp(url, os.path.join(outdir, safe_name(get_title(url) or "audio") + "." + fmt), fmt)
 
 
-def worker(urls, mode="audio"):
+def worker(urls, mode="audio", options=None):
+    _TASK.options = dict(options or SETTINGS)
+    JOB.failed_urls = []
+    JOB.results = []
+    persist_job(urls, mode, _TASK.options)
     JOB.total = len(urls)
     JOB.ok = 0
     JOB.fail = 0
@@ -846,6 +824,9 @@ def worker(urls, mode="audio"):
     JOB.status = "running"
     JOB.log("开始任务，共 %d 条（%s）" % (len(urls), "视频" if mode == "video" else "音频"))
     for idx, url in enumerate(urls, 1):
+        if _CANCEL.is_set():
+            JOB.failed_urls.extend(urls[idx-1:])
+            break
         JOB.current = "%d/%d" % (idx, len(urls))
         JOB.progress = -1.0
         JOB.stage = ""
@@ -856,12 +837,17 @@ def worker(urls, mode="audio"):
             got = None
         if got:
             JOB.ok += 1
+            JOB.results.append({"url": url, "path": got})
             JOB.log("完成 [%d/%d] %s" % (idx, len(urls), os.path.basename(got)))
         else:
             JOB.fail += 1
+            JOB.failed_urls.append(url)
             JOB.log("失败 [%d/%d] %s" % (idx, len(urls), url))
+        persist_job(JOB.failed_urls + urls[idx:], mode, _TASK.options)
     JOB.current = ""
-    JOB.status = "done"
+    JOB.fail = len(JOB.failed_urls)
+    persist_job(JOB.failed_urls, mode, _TASK.options)
+    JOB.status = "cancelled" if _CANCEL.is_set() else "done"
     JOB.log("全部结束：成功 %d，失败 %d" % (JOB.ok, JOB.fail))
 
 
@@ -1017,8 +1003,8 @@ def cdp_cookies(port):
     sock, buf = _ws_connect(port)
     try:
         _ws_send(sock, {"id": 1, "method": "Storage.getCookies", "params": {}})
-        deadline = time.time() + 20
-        while time.time() < deadline:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
             opcode, payload, buf = _ws_read(sock, buf)
             if opcode != 0x1:
                 continue
@@ -1153,6 +1139,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj, ensure_ascii=False))
 
     def do_GET(self):
+        if not self._trusted(): return self._json({"error": "Forbidden"}, 403)
         touch_page()
         if self.path in ("/", "/index.html"):
             self._send(200, PAGE, "text/html; charset=utf-8")
@@ -1171,6 +1158,8 @@ class Handler(BaseHTTPRequestHandler):
             state["app"] = APP_NAME
             state["version"] = APP_VERSION
             state["cookies"] = bool(find_cookies())
+            if LOGIN["open"] and LOGIN.get("proc") and LOGIN["proc"].poll() is not None:
+                LOGIN.update(open=False, proc=None)
             state["login"] = {k: LOGIN[k] for k in ("open", "busy", "saved", "count", "error", "hint")}
             self._json(state)
         elif self.path == "/api/ping":
@@ -1178,19 +1167,34 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, "not found", "text/plain; charset=utf-8")
 
+    def _trusted(self):
+        host = self.headers.get("Host", "")
+        expected = "127.0.0.1:%d" % self.server.server_port
+        origin = self.headers.get("Origin")
+        return host == expected and (not origin or origin == "http://" + expected)
+
     def do_POST(self):
+        if not self._trusted(): return self._json({"error": "Forbidden"}, 403)
         if self.path == "/api/bye":
             touch_page(bye=True)
             return self._json({"ok": True})
         touch_page()
         try:
             length = int(self.headers.get("Content-Length") or 0)
+            if length < 0 or length > 1048576:
+                return self._json({"error": "Request too large"}, 413)
             payload = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(payload, dict): raise ValueError("object required")
         except Exception:
-            payload = {}
+            return self._json({"error": "Invalid JSON"}, 400)
 
         if self.path == "/api/start":
-            urls = [u.strip() for u in payload.get("urls", []) if u.strip()]
+            raw = payload.get("urls", [])
+            if not isinstance(raw, list) or len(raw) > 200 or any(not isinstance(u, str) for u in raw):
+                return self._json({"error": "Invalid URLs"}, 400)
+            urls = list(dict.fromkeys(u.strip() for u in raw if u.strip()))
+            if any(urlsplit(u).scheme not in ("http", "https") or not urlsplit(u).netloc for u in urls):
+                return self._json({"error": "Only HTTP(S) URLs are supported"}, 400)
             if not urls:
                 return self._json({"ok": False, "error": "没有链接"}, 400)
             if JOB.status == "running":
@@ -1204,21 +1208,56 @@ class Handler(BaseHTTPRequestHandler):
             if mode not in ("audio", "video"):
                 mode = "audio"
             quality = payload.get("quality") or SETTINGS.get("quality", "best")
-            if quality not in VIDEO_QUALITIES:
+            if not isinstance(quality, str) or quality not in VIDEO_QUALITIES:
                 quality = "best"
             container = payload.get("container") or SETTINGS.get("container", "mp4")
             if container not in VIDEO_CONTAINERS:
                 container = "mp4"
             if mode == "video" and not find_binary("ffmpeg"):
                 return self._json({"ok": False, "error": "视频要合并音轨，ffmpeg 还没准备好"}, 409)
+            with _START_LOCK:
+                if JOB.status == "running" or _REPAIR_LOCK.locked():
+                    return self._json({"error": "已有任务正在运行"}, 409)
+                JOB.status = "running"
+                _CANCEL.clear()
             try:
+                if not find_binary("ffmpeg"): raise OSError("ffmpeg 未准备好，请修复引擎")
+                with tempfile.TemporaryFile(dir=SETTINGS["outdir"]): pass
+                if shutil.disk_usage(SETTINGS["outdir"]).free < 100 * 1024**2:
+                    raise OSError("目标磁盘可用空间不足 100 MiB")
                 save_settings(fmt=fmt, quality=quality, container=container)
             except OSError as exc:
-                return self._json({"ok": False, "error": "保存设置失败: %s" % exc}, 500)
-            threading.Thread(target=worker, args=(urls, mode), daemon=True).start()
+                JOB.status = "idle"
+                return self._json({"ok": False, "error": "启动失败: %s" % exc}, 500)
+            threading.Thread(target=worker, args=(urls, mode, dict(SETTINGS)), daemon=True).start()
             return self._json({"ok": True, "count": len(urls), "mode": mode})
 
+        if self.path == "/api/cancel":
+            cancel_job()
+            return self._json({"ok": True})
+        if self.path == "/api/open":
+            os.startfile(SETTINGS["outdir"])
+            return self._json({"ok": True})
+        if self.path == "/api/clean":
+            if LOGIN["open"] or JOB.status == "running":
+                return self._json({"error": "请先关闭登录窗口并等待任务结束"}, 409)
+            root = os.path.realpath(os.path.join(DATA_DIR, "bili_profile"))
+            try:
+                for rel in ("Default/Cache", "Default/Code Cache", "Default/GPUCache", "ShaderCache", "GrShaderCache"):
+                    target = os.path.realpath(os.path.join(root, rel))
+                    if os.path.commonpath([root, target]) != root: raise OSError("Unsafe cache path")
+                    if os.path.isdir(target): shutil.rmtree(target)
+            except OSError as exc: return self._json({"error": str(exc)}, 409)
+            return self._json({"ok": True})
+        if self.path in ("/api/repair", "/api/update"):
+            with _START_LOCK:
+                if JOB.status == "running" or not _REPAIR_LOCK.acquire(False):
+                    return self._json({"error": "Busy"}, 409)
+            _CANCEL.clear()
+            threading.Thread(target=repair_engines, args=(self.path == "/api/update",), daemon=True).start()
+            return self._json({"ok": True})
         if self.path in ("/api/pick", "/api/outdir"):
+            if JOB.status == "running": return self._json({"error": "Busy"}, 409)
             if self.path == "/api/pick":
                 try:
                     path = pick_folder()
@@ -1260,8 +1299,119 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def _shutdown(srv):
+    cancel_job()
+    bili_login_close()
     time.sleep(0.3)
     srv.shutdown()
+
+
+_CANCEL = threading.Event()
+_PROC_LOCK = threading.Lock()
+_PROCS = set()
+_START_LOCK = threading.Lock()
+_REPAIR_LOCK = threading.Lock()
+_TASK = threading.local()
+_MUTEX = None
+
+
+def kill_tree(proc):
+    if proc.poll() is None:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                       capture_output=True, creationflags=CREATE_NO_WINDOW, timeout=15)
+        try: proc.wait(timeout=5)
+        except subprocess.TimeoutExpired: proc.kill()
+
+
+def cancel_job():
+    _CANCEL.set()
+    with _PROC_LOCK: processes = list(_PROCS)
+    for proc in processes:
+        try: kill_tree(proc)
+        except OSError: pass
+
+
+def engine_args():
+    cmd = [find_binary("yt-dlp"), "--ignore-config", "--no-plugin-dirs",
+           "--socket-timeout", "30", "--retries", "3", "--fragment-retries", "3"]
+    node = shutil.which("node")
+    if node: cmd += ["--js-runtimes", "node:" + node]
+    return cmd
+
+
+def verify_download(path, checksum_url, filename):
+    checksum_file = path + ".sha256"
+    _download(checksum_url, checksum_file, "校验文件")
+    with open(checksum_file, encoding="utf-8-sig") as fh:
+        lines = fh.read().splitlines()
+    expected = None
+    for line in lines:
+        parts = line.split()
+        if parts and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+            if (len(lines) == 1 and len(parts) == 1) or (len(parts) >= 2 and parts[-1].lstrip("*") == filename):
+                expected = parts[0].lower()
+                break
+    with open(path, "rb") as fh: actual = hashlib.file_digest(fh, "sha256").hexdigest()
+    if expected != actual: raise OSError("下载校验失败，请重试: " + filename)
+    os.remove(checksum_file)
+
+
+def repair_engines(update=False):
+    try:
+        _set_prep(needed=True, done=False, error="", stage="检查引擎…", pct=0)
+        if update:
+            os.makedirs(BIN_DIR, exist_ok=True)
+            staged = os.path.join(BIN_DIR, "yt-dlp.new.exe")
+            _download(YTDLP_URL, staged, "yt-dlp")
+            verify_download(staged, "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS", "yt-dlp.exe")
+            if not _works(staged, "yt-dlp"): raise OSError("yt-dlp 验证失败")
+            os.replace(staged, os.path.join(BIN_DIR, "yt-dlp.exe"))
+        ensure_binaries()
+    except Exception as exc:
+        _set_prep(error="准备失败: " + str(exc), done=False)
+    finally:
+        _REPAIR_LOCK.release()
+
+
+def persist_job(pending, mode, options):
+    data = {"pending": pending, "mode": mode, "options": options, "results": JOB.results}
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=DATA_DIR, encoding="utf-8", delete=False) as fh:
+            json.dump(data, fh, ensure_ascii=False)
+            name = fh.name
+        os.replace(name, os.path.join(DATA_DIR, "last_job.json"))
+    except OSError as exc: JOB.log("任务记录保存失败: " + str(exc))
+
+
+def restore_job():
+    try:
+        with open(os.path.join(DATA_DIR, "last_job.json"), encoding="utf-8") as fh: data = json.load(fh)
+        JOB.failed_urls = [u for u in data.get("pending", []) if isinstance(u, str)]
+        JOB.results = data.get("results", [])
+        JOB.mode = data.get("mode", "audio")
+        if JOB.failed_urls: JOB.log("发现未完成任务，可点击重试；不会自动下载。")
+    except (OSError, ValueError, TypeError, AttributeError): pass
+
+
+def acquire_instance():
+    global _MUTEX
+    import ctypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    # Separate isolated test data directories, but all installed launches share one lock.
+    key = hashlib.sha256(os.path.normcase(os.path.abspath(DATA_DIR)).encode()).hexdigest()[:24]
+    _MUTEX = kernel.CreateMutexW(None, False, "Local\\MediaDL-" + key)
+    if not _MUTEX: raise ctypes.WinError(ctypes.get_last_error())
+    if ctypes.get_last_error() == 183:
+        for _ in range(30):
+            if already_running():
+                if os.environ.get("AUDIODL_NO_BROWSER") != "1":
+                    webbrowser.open("http://127.0.0.1:%d/" % PORT)
+                return False
+            time.sleep(0.1)
+        return False
+    return True
 
 
 # ---------------------------------------------------------------- page
@@ -1396,6 +1546,12 @@ https://www.youtube.com/watch?v=xxxxxxxxxxx"></textarea>
 
   <div class="shared">
     <button id="pick" data-i18n="pick">改保存路径</button>
+    <button id="cancel" data-i18n="cancel" type="button">取消任务 / Cancel</button>
+    <button id="retry" data-i18n="retry" type="button">重试未完成 / Retry</button>
+    <button id="openFolder" data-i18n="openFolder" type="button">打开目录 / Open folder</button>
+    <button id="updateEngine" data-i18n="updateEngine" type="button">更新下载引擎</button>
+    <button id="clean" data-i18n="clean" type="button">清理登录缓存 / Clear cache</button>
+    <button id="repair" data-i18n="repair" type="button">修复引擎 / Repair</button>
     <button id="login" data-i18n="login">登录 B站</button>
   </div>
 
@@ -1403,6 +1559,7 @@ https://www.youtube.com/watch?v=xxxxxxxxxxx"></textarea>
   <div class="dir" id="engine" style="opacity:.75"></div>
   <div class="dir" id="loginMsg" style="margin:-8px 0 12px;color:#8a93a6"></div>
   <div class="prog" id="prog"><i id="progbar"></i></div>
+  <pre id="results" style="white-space:pre-wrap;color:#566"></pre>
   <pre id="log">等待任务…</pre>
 
   <div class="foot">
@@ -1419,6 +1576,12 @@ let lang = localStorage.getItem(LANG_KEY)
   || ((navigator.language || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en');
 
 const ZH = {
+  updateEngine: '更新下载引擎',
+  repair: '修复引擎',
+  clean: '清理登录缓存',
+  openFolder: '打开目录',
+  retry: '重试未完成',
+  cancel: '取消任务',
   title: '音视频下载器',
   sub: '左边下视频（默认带原声），右边下音频；每行一个链接。B站 / YouTube 专门适配过，Medal 等大多数网页视频站也能下，但没专门兼容，个别站可能只出音轨或只出画面。',
   vTitle: '视频',
@@ -1462,6 +1625,12 @@ const ZH = {
 };
 
 const EN = {
+  updateEngine: 'Update yt-dlp',
+  repair: 'Repair engines',
+  clean: 'Clear login cache',
+  openFolder: 'Open folder',
+  retry: 'Retry unfinished',
+  cancel: 'Cancel task',
   title: 'Audio & Video Downloader',
   sub: 'Video on the left (original audio kept), audio on the right — one link per line. Bilibili and YouTube are tuned; most other web video sites such as Medal also work, though not specifically supported — some may yield audio only or video only.',
   vTitle: 'Video',
@@ -1538,11 +1707,15 @@ function renderLogs(lines) {
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
 
+let initialized = false, picking = false, lastState = {}, pollBusy = false;
 async function tick() {
+  if (pollBusy) return;
+  pollBusy = true;
   const t = T();
   try {
     const r = await fetch('/api/state', { cache: 'no-store' });
     const d = await r.json();
+    lastState = d;
     $('#outdir').textContent = d.outdir;
     const eng = d.engine || {};
     const src = eng.source || {};
@@ -1552,10 +1725,11 @@ async function tick() {
     $('#engine').textContent = t.engine + (parts.length ? parts.join('  +  ') : t.notReady);
     $('#ver').textContent = 'v' + (d.version || '');
 
-    if (document.activeElement !== $('#fmt')) $('#fmt').value = d.fmt || 'wav';
-    if (document.activeElement !== $('#quality')) $('#quality').value = d.quality || 'best';
-    if (document.activeElement !== $('#container')) $('#container').value = d.container || 'mp4';
+    if (!initialized) $('#fmt').value = d.fmt || 'wav';
+    if (!initialized) $('#quality').value = d.quality || 'best';
+    if (!initialized) $('#container').value = d.container || 'mp4';
 
+    initialized = true;
     const prep = d.prep || {};
     const banner = $('#banner');
     if (prep.needed && !prep.done) {
@@ -1602,7 +1776,10 @@ async function tick() {
 
     $('#goVideo').disabled = running || !ready;
     $('#goAudio').disabled = running || !ready;
-    $('#pick').disabled = running;
+    $('#pick').disabled = running || picking;
+    $('#cancel').disabled = !running;
+    $('#retry').disabled = running || !(d.failed_urls || []).length;
+    $('#repair').disabled = running || (!ready && !prep.error);
 
     const lg = d.login || {};
     const btn = $('#login');
@@ -1621,8 +1798,12 @@ async function tick() {
     }
     $('#loginMsg').textContent = lg.error || lg.hint || '';
 
+    $('#results').textContent = (d.results || []).map(x => x.path).join('\n');
     renderLogs(d.logs || []);
-  } catch (e) {}
+  } catch (e) {
+    $('#status').textContent = lang === 'en' ? 'Connection lost. Reopen MediaDL to reconnect.' : '连接中断，请重新启动 MediaDL；未完成任务可重试。';
+    $('#goVideo').disabled = $('#goAudio').disabled = true;
+  } finally { pollBusy = false; }
 }
 
 function collect(id) {
@@ -1632,7 +1813,7 @@ function collect(id) {
 async function startJob(mode) {
   const urls = collect(mode === 'video' ? '#vurls' : '#aurls');
   if (!urls.length) { alert(T().needUrl); return; }
-  const body = { urls, mode };
+  const body = { urls, mode, fmt: $('#fmt').value, quality: $('#quality').value, container: $('#container').value };
   if (mode === 'video') {
     body.quality = $('#quality').value;
     body.container = $('#container').value;
@@ -1660,6 +1841,7 @@ $('#goVideo').onclick = () => startJob('video');
 $('#goAudio').onclick = () => startJob('audio');
 
 $('#pick').onclick = async () => {
+  picking = true;
   $('#pick').disabled = true;
   $('#pick').textContent = T().picking;
   try {
@@ -1667,11 +1849,29 @@ $('#pick').onclick = async () => {
     const d = await r.json();
     if (!d.ok && !d.cancelled) alert(d.error || T().pickFail);
   } catch (e) { alert(T().pickFail); }
+  picking = false;
   $('#pick').textContent = T().pick;
   $('#pick').disabled = false;
   tick();
 };
 
+async function action(path) {
+  try {
+    const r = await fetch(path, {method:'POST'}); const d = await r.json();
+    if (!r.ok || d.error) alert(d.error || 'Operation failed');
+  } catch(e) { alert('连接失败 / Connection failed'); }
+  tick();
+}
+$('#cancel').onclick = () => action('/api/cancel');
+$('#openFolder').onclick = () => action('/api/open');
+$('#repair').onclick = () => action('/api/repair');
+$('#updateEngine').onclick = () => action('/api/update');
+$('#clean').onclick = () => action('/api/clean');
+$('#retry').onclick = async () => {
+  const mode = lastState.mode || 'audio';
+  $(mode === 'video' ? '#vurls' : '#aurls').value = (lastState.failed_urls || []).join('\n');
+  await startJob(mode);
+};
 $('#login').onclick = async () => {
   let open = false;
   try {
@@ -1690,7 +1890,7 @@ $('#login').onclick = async () => {
 
 $('#quit').onclick = async (e) => {
   e.preventDefault();
-  if (!confirm(T().confirmQuit)) return;
+  if (!confirm(lang === 'en' ? 'Cancel active work and shut down?' : '取消进行中的任务并关闭服务？')) return;
   try { await fetch('/api/quit', { method: 'POST' }); } catch (e) {}
   document.body.innerHTML = '<div style="padding:60px;text-align:center;color:#7a8296;font-size:15px">' +
     T().closed + '</div>';
@@ -1706,7 +1906,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 applyLang(lang);
-setInterval(tick, 700); tick();
+setInterval(tick, 1500); tick();
 window.addEventListener('beforeunload', function () {
   try { navigator.sendBeacon('/api/bye', '{}'); } catch (e) {}
 });
@@ -1733,23 +1933,29 @@ def find_port(start):
 
 
 def already_running():
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:%d/api/ping" % PORT, timeout=1.5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            return data.get("app") == APP_NAME
-    except Exception:
-        return False
-
+    global PORT
+    for port in range(PORT, PORT + 20):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/api/ping" % port, timeout=0.15) as resp:
+                if json.load(resp).get("app") == APP_NAME:
+                    PORT = port
+                    return True
+        except Exception: pass
+    return False
 
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
     os.makedirs(BIN_DIR, exist_ok=True)
 
+    if not acquire_instance():
+        return
+    restore_job()
     if already_running():
         webbrowser.open("http://127.0.0.1:%d/" % PORT)
         return
 
-    threading.Thread(target=ensure_binaries, daemon=True).start()
+    _REPAIR_LOCK.acquire()
+    threading.Thread(target=repair_engines, daemon=True).start()
 
     port = find_port(PORT)
     url = "http://127.0.0.1:%d/" % port

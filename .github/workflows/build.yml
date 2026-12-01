@@ -18,20 +18,12 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install PyInstaller
-        run: python -m pip install --upgrade pip pyinstaller
+      - name: Regression tests
+        run: python -m unittest discover -s tests -v
 
       - name: Build
-        run: |
-          python -m PyInstaller --onefile --noconsole --clean --noconfirm `
-            --name MediaDL --optimize 2 --icon icons/deepseek.ico `
-            --exclude-module tkinter --exclude-module unittest --exclude-module pydoc `
-            --exclude-module doctest --exclude-module lib2to3 --exclude-module sqlite3 `
-            --exclude-module multiprocessing --exclude-module asyncio --exclude-module distutils `
-            --exclude-module setuptools --exclude-module curses --exclude-module xml `
-            --exclude-module decimal --exclude-module bz2 --exclude-module lzma `
-            --version-file "${{ github.workspace }}\version_info.txt" `
-            --distpath dist --workpath build audio_dl.py
+        shell: pwsh
+        run: ./build.ps1
 
       - name: Verify
         run: |
@@ -42,13 +34,10 @@ jobs:
         run: |
           $zip = "MediaDL-${{ github.ref_name }}-win64.zip"
           New-Item -ItemType Directory -Force -Path pkg | Out-Null
-          New-Item -ItemType Directory -Force -Path pkg\icons | Out-Null
           Copy-Item dist\MediaDL.exe pkg\
           Copy-Item README.md pkg\
           Copy-Item README_en.md pkg\
-          Copy-Item version_info.txt pkg\
           Copy-Item LICENSE pkg\
-          Copy-Item icons\deepseek.ico pkg\icons\
           Compress-Archive -Path pkg\* -DestinationPath $zip -Force
           Get-Item $zip | Format-List Name, Length
           "ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8

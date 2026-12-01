@@ -3,8 +3,8 @@
 # 真正签名需要购买 Code Signing Certificate，并用 signtool 签。
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(3, 0, 0, 0),
-    prodvers=(3, 0, 0, 0),
+    filevers=(3, 0, 1, 0),
+    prodvers=(3, 0, 1, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -19,12 +19,12 @@ VSVersionInfo(
         [
           StringStruct('CompanyName', 'MediaDL'),
           StringStruct('FileDescription', 'MediaDL - Bilibili / YouTube audio & video downloader'),
-          StringStruct('FileVersion', '3.0.0.0'),
+          StringStruct('FileVersion', '3.0.1.0'),
           StringStruct('InternalName', 'MediaDL'),
           StringStruct('LegalCopyright', 'Copyright (c) 2026 MediaDL'),
           StringStruct('OriginalFilename', 'MediaDL.exe'),
           StringStruct('ProductName', 'MediaDL'),
-          StringStruct('ProductVersion', '3.0.0'),
+          StringStruct('ProductVersion', '3.0.1'),
           StringStruct('Comments', 'Local web UI audio & video downloader')
         ]
       )
