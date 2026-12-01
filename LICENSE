@@ -1,21 +1,121 @@
-MIT License
+MediaDL Non-Commercial License (MNCL) v1.0
+MediaDL 非商业许可证 第 1.0 版
 
-Copyright (c) 2026 AudioDL
+Copyright (c) 2026 MediaDL / CrazyShonkCn
+保留所有权利（All rights reserved）。
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+本许可证允许你免费使用、分享和二次分发本软件，但禁止任何形式的商业使用和
+直接或间接获利。中文条款为准；英文译文仅供参照。
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+================================================================================
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+一、定义
+--------------------------------------------------------------------------------
+
+"本软件"指 MediaDL 的源代码、可执行文件、打包文件、文档及其任何部分。
+"衍生作品"指基于本软件修改、扩充、裁剪、重新打包或以其他方式产生的作品。
+"商业使用"指以获取金钱、货物、服务或其他任何形式报酬为目的的使用，
+包括但不限于出售、出租、订阅、付费下载、捆绑销售、作为付费产品或付费服务
+的组成部分，以及通过广告、赞助、捐赠返利、流量变现等方式直接或间接获利。
+
+二、你被授予的权利
+--------------------------------------------------------------------------------
+
+在遵守本许可证全部条款的前提下，你可以：
+
+1. 免费、无限制地使用本软件，包括个人、学习、研究、教学和非商业组织内部使用；
+2. 复制本软件，并免费分享给他人；
+3. 修改本软件，创作衍生作品；
+4. 免费分发本软件的原始副本或衍生作品，无论是否修改。
+
+上述权利均为免费授予，不需要事先取得书面同意。
+
+三、你必须遵守的条件
+--------------------------------------------------------------------------------
+
+1. 任何复制、分发或衍生作品，必须完整附带本许可证原文和上述版权声明，不得删除
+   或修改它们。
+2. 修改后的版本必须显著标注"已修改"，并说明修改内容与日期，不得冒充原作者发布。
+3. 分发本软件或其衍生作品时，不得对软件本身收费，也不得附加任何付费门槛。
+4. 不得暗示原作者为你的衍生作品或你的使用行为提供担保或背书。
+
+四、禁止的行为
+--------------------------------------------------------------------------------
+
+未经版权持有人事先书面许可，严禁：
+
+1. 将本软件或其衍生作品用于任何商业使用；
+2. 出售、出租、许可、转售本软件或其衍生作品，或对其收费；
+3. 将本软件或其衍生作品打包进任何商业产品、商业服务或付费会员体系；
+4. 借助本软件或其衍生作品直接或间接获利，包括但不限于广告收入、赞助、
+   捐款分成、付费技术支持、付费托管、流量变现；
+5. 以任何方式绕过或规避本许可证的限制。
+
+五、终止
+--------------------------------------------------------------------------------
+
+你一旦违反本许可证任何条款，本许可证授予你的全部权利立即自动终止。你必须在
+收到通知后停止使用并删除所有副本。版权持有人保留追究责任的权利。
+
+六、免责声明
+--------------------------------------------------------------------------------
+
+本软件按"现状"提供，不附带任何明示或默示的担保，包括但不限于适销性、特定用途
+适用性和不侵权的担保。在任何情况下，作者或版权持有人均不对因本软件或本软件的
+使用或其他交易而产生的任何索赔、损害或其他责任负责，无论是合同诉讼、侵权行为
+还是其他形式。
+
+本软件使用第三方组件（yt-dlp、FFmpeg 等），它们各自遵循其原有许可证，本许可证
+不改变这些组件的授权条件。
+
+七、其他
+--------------------------------------------------------------------------------
+
+本许可证未授予的权利均由版权持有人保留。条款如有更新，以仓库中最新版本为准。
+
+================================================================================
+
+English translation (for reference only; the Chinese text prevails)
+
+This license lets you use, share and redistribute the software free of charge,
+but forbids any commercial use and any direct or indirect profit.
+
+1. Definitions. "Software" means the MediaDL source code, executables, packages,
+   documentation and any part of them. "Derivative work" means anything derived
+   from the Software by modification, extension, reduction or repackaging.
+   "Commercial use" means use for money, goods, services or any other form of
+   compensation, including sale, rental, subscription, paid download, bundling,
+   inclusion in a paid product or service, and profiting directly or indirectly
+   through advertising, sponsorship, donation sharing or traffic monetisation.
+
+2. Granted rights. Subject to this license you may: use the Software free of
+   charge for personal, study, research, teaching and internal non-commercial
+   purposes; copy and share it free of charge; modify it and create derivative
+   works; and distribute the original or derivative works free of charge.
+
+3. Conditions. Every copy and derivative work must include this license and the
+   copyright notice above, unmodified. Modified versions must be clearly marked
+   as modified, with a description and date of the changes, and must not be
+   passed off as the original author's release. Distribution must not charge for
+   the Software itself or add any paywall. You must not imply that the original
+   author endorses your derivative work or your use of the Software.
+
+4. Prohibited. Without prior written permission from the copyright holder you
+   may not: use the Software or derivative works commercially; sell, rent,
+   license, resell or charge for them; bundle them into any commercial product,
+   commercial service or paid membership; profit directly or indirectly from
+   them, including advertising revenue, sponsorship, donation sharing, paid
+   support, paid hosting or traffic monetisation; or circumvent these terms.
+
+5. Termination. Any violation terminates all rights granted to you immediately.
+   You must stop using the Software and delete all copies after notice.
+
+6. Disclaimer. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+   EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
+   OR OTHER LIABILITY ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE.
+
+Third-party components (yt-dlp, FFmpeg, etc.) keep their own licenses; this
+license does not change their terms. All rights not expressly granted are
+reserved.
